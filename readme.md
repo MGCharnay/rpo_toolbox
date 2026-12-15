@@ -1,16 +1,110 @@
 # ICRF TLE Propagation, Maneuver Detection & RPO Analysis Toolbox
 
-A self-contained MATLAB toolbox for propagating Two-Line Element (TLE) sets directly in **ICRF (GCRF/J2000)**, detecting orbital maneuvers between TLE pairs using an uncertainty-aware **Control Distance Metric (Holzinger, Scheeres, and Alfriend, 2012)** with **$J_2$ dynamics and Constant-False-Alarm-Rate (CFAR) gating**, reconstructing continuous, kinematically consistent, maneuver-aware spacecraft states and position covariances from Space-Track GP CSV histories, transforming Target/Chaser trajectories into Target-centered **RIC (Hill/RSW)** relative coordinates, and running rapid Stage 2 **correlated Monte Carlo**, **symmetric 3D & GEO 2D Co-Orbital Persistence**, **clustered counterfactual shadowing**, **multi-archetype calibration**, and **one-click multi-pair batch analysis** (10–100+ satellite pairs) with automated Forward-vs.-Reversed reconciliation for Rendezvous and Proximity Operations (RPO) and space-policy analysis.
+A self-contained MATLAB toolbox for propagating Two-Line Element (TLE) sets directly in **ICRF (GCRF/J2000)**, detecting orbital maneuvers between TLE pairs using an uncertainty-aware **Control Distance Metric (Holzinger, Scheeres, and Alfriend, 2012)** with **$J_2$ dynamics and Constant-False-Alarm-Rate (CFAR) gating**, reconstructing continuous, kinematically consistent, maneuver-aware spacecraft states and position covariances from Space-Track GP CSV histories, transforming Target/Chaser trajectories into Target-centered **RIC (Hill/RSW)** relative coordinates, and running rapid Stage 2 **correlated Monte Carlo**, **symmetric 3D & GEO 2D Co-Orbital Persistence**, **clustered counterfactual shadowing**, **multi-archetype calibration**, and **one-click multi-pair batch analysis** (10--100+ satellite pairs) with automated Forward-vs.-Reversed reconciliation for Rendezvous and Proximity Operations (RPO) and space-policy analysis.
 
 ---
 
-## Research Context & Three-Index Framework
+## Contents
+
+1. AI Disclosure
+2. User Guide
+3. Full Technical Breakdown
+
+---
+
+## 1. Artificial Intelligence Disclosure
+
+The generation of this codebase was supported by Artificial Intelligence (AI), specifically, by the "Gemini Neon" Large Language Model (LLM).
+
+While all architecture and design decision were made by the author of this repository, AI was used as a support in quickly prototyping solutions and documenting the code (both in )
+
+---
+
+## 2. User Guide
+
+This guide is designed for researchers, policy analysts, and operators who are **not** familiar with the codebase internals. It explains how to set up the toolbox, run analyses on satellite pairs using public Space-Track data, and interpret the resulting scores and output tables without modifying MATLAB functions.
+
+### 2.1 Prerequisites & Quick Setup
+
+1. **Software:** Install **MATLAB** with the **Aerospace Toolbox** (no Statistics and Machine Learning Toolbox is required).
+2. **Download & Path:** Clone or download this repository into a local folder (e.g., `rpo_toolbox/`), open MATLAB, and set that folder as your Current Folder (all 13 `.m` files live in the root directory).
+3. **Input Data (`data_csv/`):** Download historical General Perturbations (GP) / TLE CSV files for your satellites of interest from [Space-Track.org](https://www.space-track.org/) (`gp_history` class, `REF_FRAME == "TEME"`), and save one CSV per satellite inside `data_csv/`.
+   * **Recommended date buffer:** Download TLE histories spanning at least **$\pm 15$ days** before and after your desired analysis window so boundary interpolation and pre-window maneuver clustering remain accurate.
+   * **Memory tip for LEO:** LEO pairs run at a 1-minute sampling step (`dt_min = 1`). On a 16 GB RAM laptop, keep LEO analysis windows at **$\le 50$ days** (or reduce `n_mc` if analyzing longer spans). GEO pairs run at 15-minute cadence (`dt_min = 15`) and easily handle multi-month windows.
+
+### 2.2 Option A — Running a Multi-Pair Batch (Recommended)
+
+Use `run_batch_pairs.m` to reproduce the 20-pair benchmark or analyze your own list of satellite pairs in one click.
+
+1. Open **`pairs_manifest.csv`** and list one row per Target/Chaser pair you want to analyze:
+   * Set `case_tag` to a unique name (e.g., `athena_luch`). To verify symmetry and inspect directional attribution in both orientations, add a second row named `<case_tag>_reversed` with `target_csv` and `chaser_csv` swapped.
+   * Set `dt_min` to **`15`** for GEO, **`5`** for MEO, or **`1`** for LEO.
+   * Set `enabled` to `1` to run a row (or `0` to skip it without deleting it).
+2. Open **`run_batch_pairs.m`** in MATLAB and press **`F5` (Run)**.
+   * On the first run, the toolbox runs Stage 1 (orbital reconstruction) and saves a frozen `.mat` file for each pair inside `cache_stage1/`.
+   * On subsequent runs, Stage 1 is skipped automatically (`sw.RUN_STAGE1 = false`), so re-scoring the entire batch takes only a fraction of the initial runtime.
+3. Open the **`results/`** folder when finished:
+   * **`results/batch_pair_evaluation.csv`** — *Start here.* One compact row per satellite pair combining Forward and Reversed runs, confirming `0.000` symmetry error and displaying core safety, persistence, and attribution summaries side by side.
+   * **`results/batch_summary.csv`** — Full 60-column numeric table (one row per directed run), including 95% Monte Carlo confidence intervals and 54-configuration sensitivity bands.
+   * **`results/batch_mc_formulas.csv`** — Long-format table of the 12 canonical single-formula observables and their 95% confidence intervals.
+   * **`results/batch_full_results.mat`** — Complete lossless MATLAB archive containing per-episode maneuver audit tables (`audit_table`) and full sensitivity tables.
+
+### 2.3 Option B — Exploring a Single Pair Interactively
+
+Use `prototyping_loop.m` when you want to inspect one encounter closely or experiment with custom thresholds in milliseconds.
+
+1. Open **`prototyping_loop.m`**.
+2. In **Section 0**, set `active_case` to one of the built-in cases (e.g., `'athena_luch'`, `'mev1_intelsat901'`) or point to your own CSV files and date window.
+3. Press **`F5` (Run)** once to reconstruct trajectories (Stage 1) and build the 1,000-run Monte Carlo cache in memory.
+4. Read the formatted summary tables printed directly in MATLAB's Command Window (including the episode-by-episode maneuver `audit_table` and 3D/GEO 2D persistence summary).
+5. To tweak scoring weights, thresholds, or 1-line formulas without waiting for Stage 1 again, edit **Section 4** and press **`Ctrl+Enter` (Run Section)**—updates complete in milliseconds.
+
+### 2.4 How to Read and Understand the Results
+
+The toolbox intentionally separates **physical collision risk**, **sustained co-orbital shadowing/persistence**, and **maneuver attribution** so analysts do not conflate flight safety with security posture. Read every pair in five steps:
+
+#### Step 1 — Check Data Quality (`confirmed_pct`)
+* `confirmed_pct` reports the percentage of the analysis window backed by confirmed trajectory segments (excluding non-intersecting maneuver gaps, such as continuous electric-propulsion transfers).
+* High values (`~75%–100%`) mean nearly continuous tracking; lower values (e.g., `41.5%` on MEV-1's continuous Hall-effect orbit raising) indicate that transfer bridges were intentionally masked so synthetic interpolation cannot fabricate false close approaches.
+
+#### Step 2 — Read Index 1: Space Safety Risk (Physical Collision Risk)
+* **`min_range_km` & `[min_range_ci_lo, min_range_ci_hi]`:** Closest confirmed 3D separation and its 95% Monte Carlo confidence interval under public-TLE tracking error.
+* **`min_d_mahal_sigma` & `time_inside_3sigma_hr`:** Minimum separation normalized by 3D tracking covariance. Values **$< 3.0\sigma$** indicate that the two spacecraft's positional uncertainty ellipsoids physically overlapped (a confirmed collision-envelope intrusion). `time_inside_R_safe_hr` tracks cumulative hours inside the regime safety buffer (`25 km` GEO / `5 km` LEO).
+* **`peak_leaky_exposure_hr`:** A decaying-memory cumulative hazard score (48-hour decay) blending proximity, $3\sigma$ overlap, and rotating Hill-frame relative speed. Near `0 hr` means negligible collision hazard; values in the tens of hours indicate sustained close-range flight-safety exposure.
+* **Important caveat on `peak_pc`:** Operational probability of collision (`peak_pc`) is **intentionally `NaN`** on TLE-only runs because public TLEs lack owner-operator covariance precision. It is populated only when Conjunction Data Messages (CDMs) are supplied. Do not treat the secondary geometric ceiling (`peak_pc_upper_bound`) as a real collision probability.
+
+#### Step 3 — Read Index 2 (Layers 1 & 2): Symmetric Co-Orbital Persistence (`persist_P_sym`, `persist_tier`, `geo_slot_*`)
+Start here to determine whether sustained proximity occurred. These scores are **100% symmetric** (`persist_sym_err == 0` regardless of which satellite is labeled Target or Chaser) and **duration-invariant** (evaluated over sliding 7-day windows in GEO and 1-day windows in LEO):
+
+| Tier (`persist_tier` / `geo_slot_tier`) | Meaning in Plain Language | Typical `P_sym` Range | Operational Examples |
+| :--- | :--- | :---: | :--- |
+| **`T2_Slot_CoOrbital`** | Sustained presence inside the **inner operational slot** (`< 73.59 km` GEO / `< 5 km` LEO for $\ge 50\%$ of a rolling window) | `~0.70 – 1.00` | Close shadowing, inner-slot intrusion, cooperative servicing (`MEV-1`/`MEV-2`), formation flying (`TerraSAR-X`/`TanDEM-X`), docking (`SJ-21`/`SJ-25`) |
+| **`T1_Prox_CoOrbital`** | Sustained presence in the **outer neighborhood** (`< 250 km` GEO / `< 25 km` LEO) without entering the inner slot for $\ge 50\%$ of a window | `~0.43 – 0.47` | Stand-off shadowing (`Athena-Fidus`/`Luch`) or benign adjacent-slot GEO neighbors (`Athena-Fidus`/`PakSat-1R`) |
+| **`T0_Transient`** | Less than $50\%$ rolling proximity dwell | `~0.00 – 0.20` | Unrelated orbits, rapid drift-past flybys (`Shijian-17`), brief LEO crossings |
+| **`PLANE_MISMATCH`** *(GEO 2D only)* | Longitudinal overlap exceeded $50\%$, but mutual orbital-plane angle `mutual_plane_deg` $> 5.0^\circ$ | — | Defunct high-inclination GEO crossers rejected as non-co-orbital |
+| **`INSUFFICIENT_SPAN`** | Analysis window is shorter than one rolling window (`7 d` GEO / `1 d` LEO) while $\ge 50\%$ in proximity | — | Extend the window before drawing persistence conclusions |
+
+* **When to check `geo_slot_P_sym` (GEO pairs only):** If a GEO target is inclined (check `mutual_plane_deg` $> 0.5^\circ$), daily North–South motion can pull 3D `persist_P_sym` down to `T0_Transient` even when an equatorial inspector parks at the exact same longitude. In that case, `geo_slot_P_sym` and `geo_slot_tier` capture the sustained longitude co-habitation (up to $5.0^\circ$ mutual plane angle).
+
+#### Step 4 — Read Index 2 (Layer 3): Operational-Decision Attribution & Know Its Regime Rules
+Counterfactual maneuver attribution (`n_hostile`, `hostile_share_nearby`, `flag_active_maintenance`, and the 54-configuration sensitivity bands `sens_hostile_*`) asks *which* satellite actively burned fuel to establish or sustain proximity:
+* **In LEO:** Use Forward vs. Reversed comparison as a **high-precision attribution supplement** to `persist_P_sym`. A high `hostile_share_nearby` and `flag_active_maintenance = true` in one direction paired with `0.0%` / `false` in the reversed direction (e.g., `Cosmos 2612` vs. `ICEYE-X36`) cleanly identifies the active chaser. However, `0` detected burns does **not** rule out shadowing if `persist_P_sym` is `T2`—co-launched or low-thrust LEO satellites can maneuver below public-TLE detection floors.
+* **In GEO:** Treat directional counterfactual columns as **diagnostic only—do not use them for actor attribution.** Earth's triaxial $J_{22}$ gravity gradient causes routine East–West Station-Keeping (EWSK) on a benign downwind neighbor to look like `SUSTAINMENT` toward its upwind neighbor. In GEO, rely on symmetric `persist_P_sym` / `geo_slot_P_sym` paired with **Index 3 (Transparency)** criteria.
+
+#### Step 5 — Always Pair Physical Scores with Index 3 (Transparency)
+A `T2_Slot_CoOrbital` score ($P_{\text{sym}} \approx 0.98\text{--}1.00$) and high Space Safety Risk exposure occur identically for **authorized commercial servicing (`MEV-1`, `MEV-2`)**, **cooperative science formations (`TerraSAR-X`/`TanDEM-X`)**, and **covert military inspectors (`Cosmos 2612`)**. Always interpret physical scores alongside operational and evidential transparency (UN/ITU filings, advance notice, documented operator consent, and SSA reproducibility—detailed in Section 3).
+
+---
+
+## 3. Policy Context & Implications
+
+### Research Context & Three-Index Framework
 
 This repository provides the open-source, deterministic MATLAB prototype developed for:
 
 > **Matthieu Charnay**, *"Characterizing Rendezvous and Proximity Operations: Review of current norms, developments, and challenges; proposal for a new non-machine-learning-based quantitative characterization method"*, Georgia Institute of Technology — **INTA 8803: Space Policy** (December 15, 2026; professor: Dr. Thomas González Roberts). Building on the non-ML verification approach of Georgia Tech's **Engineering Space Policy Laboratory (ESPL)**.
 
-### Design Principles
+#### Design Principles
 To produce an internationally auditable verification baseline suitable for multilateral diplomacy (e.g., UN OEWG on PAROS, UN COPUOS), Space Domain Awareness (SDA) operators, and civil regulators (licensing bodies, CONFERS, ISO), the toolbox enforces five core design principles:
 1. **Deterministic & Non-ML:** Every formula, physical threshold, and weight is explicit and human-auditable—avoiding the black-box verification barrier of machine-learning classifiers and the subjectivity of purely qualitative assessments.
 2. **Public Data Only:** Operates exclusively on publicly downloadable Space-Track General Perturbations (GP) / TLE histories.
@@ -18,16 +112,85 @@ To produce an internationally auditable verification baseline suitable for multi
 4. **Target/Chaser-Symmetric:** Core persistence and safety metrics are strictly invariant to which satellite is labeled "Target" versus "Chaser" (`persist_sym_err == 0`).
 5. **Uncertainty-Aware:** Propagates regime-calibrated public-TLE covariances through a 1,000-run temporally correlated Monte Carlo ensemble to report empirical 95% confidence intervals alongside every deterministic score.
 
-### Modular Three-Index Architecture (Paper vs. Code Terminology)
+#### Modular Three-Index Architecture (Paper vs. Code Terminology)
 | Index | Paper Name | Codebase Module / Field | Status | Role |
 | :--- | :--- | :--- | :--- | :--- |
-| **Index 1** | **Space Safety Risk** | `score_rpo_prototype.m` (`scores.safety` — *Dangerousness*) | **Prototyped & Validated** | Quantifies acute and cumulative physical collision risk (`min_d_mahal_sigma`, dwell `< 3σ` and `< R_safe`, `peak_leaky_exposure_hr`, CDM-only `peak_pc`). |
+| **Index 1** | **Space Safety Risk** | `score_rpo_prototype.m` (`scores.safety` — *Dangerousness*) | **Prototyped & Validated** | Quantifies acute and cumulative physical collision risk (`min_d_mahal_sigma`, dwell $< 3\sigma$ and $< R_{\text{safe}}$, `peak_leaky_exposure_hr`, CDM-only `peak_pc`). |
 | **Index 2** | **Shadowing & Co-Orbital Persistence** | `score_coorbital_persistence.m` (Layers 1–2) & `score_rpo_prototype.m` (`scores.shadowing` — Layer 3 / *Hostility*) | **Prototyped & Validated** *(core contribution)* | Separates transient encounters (`T0`) from outer-neighborhood stand-off (`T1`) and inner-slot co-habitation/docking (`T2`) via symmetric 3D persistence, a GEO 2D radial-longitudinal companion channel, and directional counterfactual attribution. |
 | **Index 3** | **Transparency** *(also referred to as **Opacity** in early prototyping)* | Conceptual framework (planned `score_transparency_prototype.m` / `score_opacity_prototype.m`) | **Conceptual Framework Defined** | Evaluates 6 measurable operational and evidential transparency criteria (UN Registry/ITU slot alignment, advance notice, consent, SSA source disclosure, epoch-level data sharing, independent reproducibility) to distinguish cooperative servicing/formations from covert RPOs. |
 
 ---
 
-## Architecture & Stage Boundary
+### Three-Layer, Regime-Routed Index 2 Framing (Persistence + Attribution)
+
+Index 2 (Shadowing & Co-Orbital Persistence) combines three complementary Stage 2 layers computed uniformly on every pair:
+
+* **Layer 1 — Universal Symmetric 3D Co-Orbital Persistence (`score_coorbital_persistence.m` — primary Index 2 detector across all regimes):** A fully symmetric, strictly duration-invariant kinematic score $P_{\text{sym}} \in [0, 1]$ (with 95% MC CIs and discrete tiers `T2_Slot_CoOrbital`, `T1_Prox_CoOrbital`, `T0_Transient`, `INSUFFICIENT_SPAN`) measuring sustained 3D co-orbital formation with **zero $J_{22}$ directional bias**.
+* **Layer 2 — GEO-Specific 2D Radial-Longitudinal Slot Persistence (`score_coorbital_persistence.m` $\to$ `out.geo_slot`):** A symmetric GEO-only companion channel (plane-gated at $\theta_{\text{plane}} \le 5.0^\circ$) that detects equatorial inspectors parked at the longitude of inclined GEO targets (where daily North–South excursions exceed 3D thresholds while longitude co-location remains sustained).
+* **Layer 3 — Non-Symmetric 3D Operational-Decision Attribution (`score_rpo_prototype.m` — Regime-Routed):**
+  * **LEO:** `score_rpo_prototype.m` (Counterfactual Shadowing) provides unbiased, high-precision kinematic actor attribution of which satellite actively burned propellant to establish and maintain proximity, supplementing Layer 1 (which remains the primary detector because low-thrust LEO adjustments can fall below public-TLE detection floors).
+  * **GEO:** Because Earth's triaxial $J_{22}$ gravity gradient aliases routine parked-phase East–West Station-Keeping (EWSK) into opposite downwind (`SUSTAINMENT`) and upwind (`DEPARTURE`) labels, GEO actor attribution is deferred to the **Transparency / Opacity Index** (ITU orbital slot filing, UN registration, public mission disclosure, CONFERS/operator consent), with GEO counterfactual metrics retained strictly as auditable diagnostics.
+
+---
+
+### Operational & Space-Policy Considerations
+
+#### 1. GEO $J_{22}$ EWSK Directional Aliasing & Why GEO Uses Symmetric Persistence
+In GEO, Earth's triaxial $J_{22}$ gravity gradient accelerates every satellite in a given longitude quadrant in the same fixed direction (eastward between $\sim 11.5^\circ\text{ W}$ and $\sim 75^\circ\text{ E}$; westward between $\sim 105^\circ\text{ W}$ and $\sim 11.5^\circ\text{ W}$). Because SDP4 accurately models $J_{22}$, routine bi-weekly East–West Station-Keeping (EWSK) burns always push in the opposite direction. Against a 5-day ballistic no-burn counterfactual, whichever commercial neighbor sits **downwind** consistently bends toward its **upwind** neighbor (`SUSTAINMENT`), while the upwind neighbor's identical EWSK bends away (`DEPARTURE`).
+* **Empirical demonstration:** On `athena_paksat_reversed` (benign PakSat-1R downwind of Athena-Fidus at $38^\circ\text{ E}$), PakSat-1R logs `6` hostile episodes (`40.0%` share, `0` departures, robustly across the 54-config sweep), while the exact same PakSat-1R trajectory logs `0` hostile episodes (`8` departures) when placed upwind of Luch in `paksat_luch_reversed`.
+* **Architectural solution:** In GEO, `score_coorbital_persistence.m` measures proximity symmetrically (`persist_sym_err == 0`, `geo_slot_sym_err == 0`), cleanly separating `T0_Transient` (`0.000–0.084`), `T1_Prox_CoOrbital` (`0.431–0.460`), and `T2_Slot_CoOrbital` (`0.698–0.847`), leaving authorization and actor attribution to the **Transparency / Opacity Index**. In **LEO**, where no synchronous $J_{22}$ EWSK exists, directional counterfactuals remain unbiased.
+
+#### 2. Space-Track Multi-Day TLE Smearing & Verified Multi-Regime Benchmarks
+In GEO, Space-Track fits daily TLEs across multi-day optical arcs, smearing single burns across 2–3 consecutive TLE intervals. `cluster_maneuver_episodes.m` collapses raw triggers prior to clipping so counterfactuals run end-to-end across clean pre/post TLEs.
+* **GEO Stand-Off Benchmark (`athena_luch`, Oct 2017–Jan 2018, 82.4 confirmed days):** Low Space Safety Risk (`min_range = 135.57 km [128.22, 139.33]`, `min_d_mahal = 14.38` $\sigma$, `0 hr` $< 3\sigma$ and $< R_{\text{safe}}$, `peak_leaky_exposure = 0.12 hr`, `peak_pc_upper_bound = 8.01e-9`) alongside **`T1_Prox_CoOrbital` Persistence** (`P_sym = 0.431 [0.430, 0.432]`, `94.8%` dwell `< 250 km`, `78.4` orbits, softened harmonic distance `205.87 km`) and diagnostic counterfactual activity (`9` hostile episodes, `3.28 / 30d` across sensitivity band `[3.28, 3.64]`, `52.9%` nearby share; coincidence baseline `p_coinc = 0.229`, `E[React] = 2.06` vs. `3` observed, `p = 0.341`).
+* **GEO Inner-Slot Benchmarks (`paksat_luch`, `intelsat36_luch`):** Moderate-to-High Space Safety Risk (`8.42 km` / $7.76\sigma$ / `14.75 hr` exposure and `3.59 km` / $2.36\sigma$ / `18.01 hr` exposure) paired with **`T2_Slot_CoOrbital` Persistence** (`P_sym = 0.833 [0.804, 0.851]` and `0.847 [0.843, 0.849]`).
+* **Inclined-GEO Co-Habitation Benchmarks (`intelsat7_luch`, `intelsat901_intelsat7`):** While 3D `P_sym` drops `intelsat7_luch` into `T0_Transient` due to Intelsat 7's daily North–South swing, the plane-gated GEO 2D companion channel (`out.geo_slot`) cleanly elevates `intelsat7_luch` to **`T2_Slot_CoOrbital`** and places benign inclined neighbor `intelsat901_intelsat7` in **`T1_Prox_CoOrbital`**, while rejecting all four `skynet5a_sj17_*` drift-past flybys in `T0_Transient`.
+* **LEO Stalking & Control Benchmarks (`iceyex36_cosmos2612`, `terrasarx_tandemx`, `landsat8_pleiades1b`):** On `iceyex36_cosmos2612` (1-min cadence, 46.8 confirmed days), the pipeline detects Extreme Space Safety Risk (`min_range = 45.7 m [25 m, 517 m]`, `min_d_mahal = 0.08` $\sigma$, `45.0 hr` $< 3\sigma$, `44.6 hr` $< R_{\text{safe}}$, `peak_leaky_exposure = 27.56 hr`), **`T2_Slot_CoOrbital` Persistence** (`P_sym = 0.974 [0.848, 0.980]`, `24.0 / 24 hr` peak rolling dwell, `34.9` orbits, softened harmonic distance `2.72 km`), and clean directional LEO counterfactual attribution (`66.7%` nearby hostile share, flags `1/1/0` forward vs. `0.0%`, `1/0/0` reversed—invariant across all 54 sensitivity configurations). Benign formation flying (`terrasarx_tandemx`) and negative controls (`astrosat_metopc`, `landsat8_pleiades1b`) trigger zero false attribution alarms in either orientation.
+
+#### 3. Known Physical Scope Boundaries, Kinematic Limits & Cadence / Memory Discipline
+* **Kinematic Indistinguishability of Cooperative vs. Covert RPOs:** Authorized commercial servicing (`MEV-1`/`Intelsat-901`, `MEV-2`/`Intelsat 10-02`) and scientific formations (`TerraSAR-X`/`TanDEM-X`) rank alongside covert RPOs (`SJ-21`/`SJ-25`, `Cosmos 2612`/`ICEYE-X36`) in `T2_Slot_CoOrbital`, and benign adjacent GEO neighbors (`Athena-Fidus`/`PakSat-1R`) score alongside stand-off shadowing (`Athena-Fidus`/`Luch`) in `T1_Prox_CoOrbital`. Orbital kinematics alone cannot establish intent or consent—empirically validating the necessity of **Index 3 (Transparency)**.
+* **Brief drift-past flybys ($< 50\%$ of `W_roll`):** By design, `score_coorbital_persistence.m` and `flag_sustained_presence` target *sustained co-orbital shadowing* and classify brief passes (e.g., the four `skynet5a_sj17_*` approaches, `landsat8_pleiades1b`) as `T0_Transient`. Characterizing momentary flyby inspections requires a dedicated companion metric.
+* **Inclined GEO targets under 3D Euclidean range (resolved via `out.geo_slot`):** Because 3D `P_sym` includes cross-track separation $\Delta C$, an equatorial GEO inspector parked at the exact longitude of an inclined GEO target ($i > 0.48^\circ$ for `R_prox = 250 km`, $i > 0.14^\circ$ for `R_slot = 73.6 km`—such as `intelsat7_luch` at $i = 1.90^\circ$, $\pm 1{,}398\text{ km}$ daily North–South swing) cannot reach `50%` 3D dwell and scores `T0_Transient` in 3D despite recurring twice-daily nodal passes. In `score_coorbital_persistence.m`, this is resolved by the plane-gated GEO 2D radial-longitudinal companion channel (`out.geo_slot`, $\theta_{\text{plane}} \le 5.0^\circ$), which recovers sustained longitude co-habitation while rejecting steeper cross-plane encounters as `PLANE_MISMATCH`.
+* **Public-TLE LEO attribution recall floor:** While LEO counterfactual attribution achieves zero false positives on controls, low-thrust or co-planar proximity adjustments can fall below public-TLE sensitivity (e.g., `Cosmos 2519`/`2521` registers only one detected sustaining episode; co-launched `Cosmos 2581`/`2582` registers zero sustaining burns despite sustained `T2` proximity). Symmetric co-orbital persistence therefore remains the primary detector in both GEO and LEO, with LEO counterfactual attribution serving as a high-precision supplement.
+* **Continuous low-thrust electric propulsion:** Stage 1 orbit-intersection gating assumes impulsive burns. On continuous Hall-effect orbit raising (e.g., `MEV-1`/`Intelsat-901`), a larger fraction of transfer epochs is flagged as `unobserved_transfer` compared to impulsive chemical missions (`MEV-2`/`Intelsat 10-02`). While this lowers confirmed coverage, the masking guardrail works as intended by preventing interpolation artifacts from corrupting Stage 2 scores.
+* **Public-catalog asymmetry:** National space-object catalogs omit selected military assets (e.g., U.S. GSSAP TLEs are absent from Space-Track's public catalog). Equitable multilateral verification therefore requires combining public catalogs with federated or commercial SSA under the evidential transparency criteria below.
+* **Sub-$\sigma$ LEO Rician bias:** Softening `1/r` kernels with $\sqrt{r^2 + \sigma_{\text{soft}}^2}$ removes the $r \to 0$ singularity and substantially mitigates 3D non-central $\chi$ (Rician) inflation below the TLE noise floor (bringing all `iceyex36_cosmos2612` deterministic metrics cleanly inside their 95% MC CIs), though strict mathematical Rician upward bias remains whenever $\Delta r \ll \sigma$.
+* **LEO cadence & RAM scaling:** Always use **`dt_min = 1`** for LEO (15-minute cadence aliased `landsat8_pleiades1b`'s `11.13 km` 2-minute pass to `40.94 km`). Because a 58-day 1-minute grid holds `83,521` epochs (~3.7 GB RAM per pair for 6 `double` MC arrays) and unchunked 1,000-run MC arrays can exceed 16 GB consumer laptop memory above ~50 days, cap 1-minute LEO windows at $\le 50\text{ days}$ on 16 GB machines (or reduce `n_mc` for longer spans). Fixed 1-minute sampling is designed for co-orbital/slow-drift RPOs (`< 1 km/s`), not `10–14 km/s` cross-plane conjunction screening.
+
+### Policy Implications by Stakeholder Group
+
+Empirical validation across the 20-pair benchmark yields direct policy takeaways for the three primary decisionmaker communities addressed in the accompanying paper—as well as broader terrestrial sectors reliant on space infrastructure:
+
+* **Multilateral Diplomats (UN OEWG on PAROS & UN COPUOS):** Anchoring deterministic `T0`/`T1`/`T2` persistence tiers in existing physical and regulatory benchmarks (such as ITU $\pm 0.1^\circ$ GEO slots and $3\sigma$ positional uncertainty overlap) avoids unilateral "keep-out zones" inconsistent with Article II of the 1967 Outer Space Treaty, while supplying an objective, auditable baseline to trigger Article IX consultations or verify emerging consent-based commitments (such as peacetime prior-consent requirements for physical docking). Pairing kinematic indices with evidential transparency further incentivizes states to substantiate diplomatic claims with reproducible SSA data.
+* **Defense & Space Domain Awareness (SDA) Operators:** Decoupling Space Safety Risk from Shadowing/Co-Orbital Persistence and Transparency helps operators separate acute kinetic collision hazards from stand-off intelligence postures, reducing the risk of miscalculation and unintended escalation. Public-catalog omissions (e.g., U.S. GSSAP) and public-TLE LEO maneuver-detection floors also demonstrate why independent, multi-source commercial or federated SSA is necessary for a shared factual baseline.
+* **Civil Regulators & Commercial Industry (Licensing Bodies, CONFERS, ISO):** Because legitimate commercial on-orbit servicing (`MEV-1`, `MEV-2`) and scientific formation flying (`TerraSAR-X`/`TanDEM-X`) score identically to covert military RPOs on physical indicators, regulators and standards bodies have a clear quantitative justification to codify high operational and evidential transparency—advance notice, updated UN/ITU filings, documented operator consent, and shared ephemerides—as licensing safe harbors protecting commercial operations from mischaracterization.
+* **Non-Space Critical Infrastructure & Regulators:** Modern telecommunications, timing/navigation, aviation, maritime navigation, and emergency-response services depend directly on uninterrupted GEO and LEO satellite operations; mitigating escalatory RPO ambiguity therefore concerns a wide array of institutions far beyond space-specific agencies.
+
+### Conceptual Transparency Framework (Index 3) & Future Roadmap
+
+To complete the three-index RPO characterization system and resolve the kinematic indistinguishability of legitimate servicing/adjacent-slot operations versus covert RPOs, the accompanying paper outlines a six-criterion **Transparency Indicator** intended for future implementation as a standalone Stage 2 module (following Section 12's `score_my_index.m` template):
+
+| Category | Measurable Criterion | Auditable Check | High Transparency | Low Transparency |
+| :--- | :--- | :--- | :--- | :--- |
+| **A. Operational Transparency** *(Conduct & Coordination)* | **1. Registry & Slot Alignment** | 1975 Registration Convention filing & ITU GEO slot match (e.g., ITU-CAM) | Timely registration with accurate parameters & authorized GEO slot | Unregistered, severely delayed, or unfiled loitering inside another state's $\pm 0.1^\circ$ slot |
+| | **2. Pre-Operation Notification** | Advance public or bilateral notice of RPO window, trajectory, & purpose | Clear advance notice prior to proximity maneuvers | Zero pre- or post-operation notice or mission explanation |
+| | **3. Documented Operator Consent** | Bilateral coordination, commercial OOS contract, or CONFERS alignment | Explicit consent from the approached operator (especially for docking) | Unsolicited approach or physical contact without consent |
+| **B. Evidential Transparency** *(Verification & Reproducibility)* | **4. SSA Source Identification** | Whether states making or refuting claims name their SSA source/sensor | Explicit identification of public, commercial, or national SSA provider | Unsourced diplomatic claims or flat denials without technical basis |
+| | **5. Epoch-Level Data Provision** | Provision of epoch-matched ephemerides, TLEs, or CDMs for the encounter | Shared orbital data/CDMs covering the exact maneuver and dwell window | No supporting orbital parameters released |
+| | **6. Independent Reproducibility** | Whether third-party analysts can corroborate distance, dwell, & maneuvers | Independently reproducible via public or shared SSA catalogs | Unreproducible (e.g., catalog-excluded objects or shadow-phase maneuvers) |
+
+*(Includes structured legal/operational bypass provisions—such as exempting authorized adjacent-slot GEO neighbors from advance bilateral notice and permitting bilateral a posteriori certification for non-public coordination.)*
+
+#### Planned Extensions
+1. **Prototype Index 3 (`score_transparency_prototype.m`):** Score the six transparency criteria against UN Registry records, ITU GEO filings, CONFERS disclosures, and state SSA releases across the 20-pair benchmark.
+2. **Commercial & Federated SSA Integration:** Ingest commercial SSA tracks and owner-operator ephemerides/CDMs to populate operational `peak_pc`, close public-catalog asymmetries, and lower LEO maneuver-detection floors.
+3. **Continuous Low-Thrust & Brief-Flyby Extensions:** Extend Stage 1 orbital reconstruction beyond impulsive orbit-intersection gating to handle continuous electric propulsion (e.g., MEV-1) and add a dedicated companion metric for rapid drift-past flyby inspections.
+
+---
+
+## 4. Full Technical Breakdown
+
+### Architecture & Stage Boundary
 
 The codebase enforces a strict separation between **frozen orbital physics (Stage 1)** and **rapid policy & metric prototyping (Stage 2)**:
 
@@ -36,19 +199,7 @@ The codebase enforces a strict separation between **frozen orbital physics (Stag
 
 Keeping Stage 1 frozen guarantees identical underlying astrodynamics across every policy experiment, threshold sweep, negative-control test, and multi-pair batch re-run.
 
-### Three-Layer, Regime-Routed Index 2 Framing (Persistence + Attribution)
-
-Index 2 (Shadowing & Co-Orbital Persistence) combines three complementary Stage 2 layers computed uniformly on every pair:
-
-* **Layer 1 — Universal Symmetric 3D Co-Orbital Persistence (`score_coorbital_persistence.m` — primary Index 2 detector across all regimes):** A fully symmetric, strictly duration-invariant kinematic score $P_{\text{sym}} \in [0, 1]$ (with 95% MC CIs and discrete tiers `T2_Slot_CoOrbital`, `T1_Prox_CoOrbital`, `T0_Transient`, `INSUFFICIENT_SPAN`) measuring sustained 3D co-orbital formation with **zero $J_{22}$ directional bias**.
-* **Layer 2 — GEO-Specific 2D Radial-Longitudinal Slot Persistence (`score_coorbital_persistence.m` -> `out.geo_slot`):** A symmetric GEO-only companion channel (plane-gated at $\theta_{\text{plane}} \le 5.0^\circ$) that detects equatorial inspectors parked at the longitude of inclined GEO targets (where daily North–South excursions exceed 3D thresholds while longitude co-location remains sustained).
-* **Layer 3 — Non-Symmetric 3D Operational-Decision Attribution (`score_rpo_prototype.m` — Regime-Routed):**
-  * **LEO:** `score_rpo_prototype.m` (Counterfactual Shadowing) provides unbiased, high-precision kinematic actor attribution of which satellite actively burned propellant to establish and maintain proximity, supplementing Layer 1 (which remains the primary detector because low-thrust LEO adjustments can fall below public-TLE detection floors).
-  * **GEO:** Because Earth's triaxial $J_{22}$ gravity gradient aliases routine parked-phase East–West Station-Keeping (EWSK) into opposite downwind (`SUSTAINMENT`) and upwind (`DEPARTURE`) labels, GEO actor attribution is deferred to the **Transparency / Opacity Index** (ITU orbital slot filing, UN registration, public mission disclosure, CONFERS/operator consent), with GEO counterfactual metrics retained strictly as auditable diagnostics.
-
----
-
-## Requirements & Setup
+### Requirements & Setup
 
 * **MATLAB** (base MATLAB + **Aerospace Toolbox**: `tleread`, `propagateOrbit`, `ijk2keplerian`).
 * **No Statistics and Machine Learning Toolbox required:** Satterthwaite–Welch CFAR quantiles (`gammaincinv`), exact binomial coincidence tail p-values (`betainc`), and empirical Monte Carlo percentiles all run in base MATLAB.
@@ -62,7 +213,7 @@ Index 2 (Shadowing & Co-Orbital Persistence) combines three complementary Stage 
   * **Stage 2 — Shared Defaults, Clustering, Uncertainty, Prototyping & Batch Execution**
     * `get_regime_defaults.m` — Single shared Stage 2 source of truth for GEO/MEO/LEO physical zones (including fixed nominal GEO `R_slot_m = 73.59 km` and `geo_slot_max_plane_deg = 5.0 deg`), TLE noise sigmas, `1/r` softening floors (`sigma_soft_km`), rolling persistence fractions, policy flag gates, clustering gaps, reaction windows, and sensitivity-sweep grids.
     * `cluster_maneuver_episodes.m` — Collapses multi-day smeared Space-Track CDM triggers into distinct physical maneuver episodes *before* analysis-window clipping, and computes $J_2$-invariant 1-orbit periodic mean $\Delta a_{\text{net}}$.
-    * `generate_rpo_mc_ensemble.m` — Builds a reusable `(n_mc × N)` correlated Monte Carlo ensemble (`mc`) plus matching deterministic struct (`mc.nom`) in RAM for rapid formula testing.
+    * `generate_rpo_mc_ensemble.m` — Builds a reusable `(n_mc x N)` correlated Monte Carlo ensemble (`mc`) plus matching deterministic struct (`mc.nom`) in RAM for rapid formula testing.
     * `eval_rpo_metric.m` — Evaluates any custom vectorized 1-line `@(s)` formula across both `mc.nom` and `mc`, with unbiased `0/0 = NaN` handling, `det == 0 -> NaN` relative-CI guarding, conditional 95% CIs, relative uncertainty (`CI +/-%`), and finite-draw entry fraction (`valid_draw_frac`).
     * `score_rpo_prototype.m` — Policy-defensible Stage 2 multi-step scorer for **Space Safety / Dangerousness** (vectorized across deterministic + `mc`, CDM-only `peak_pc` + secondary `peak_pc_upper_bound`) and **Counterfactual Shadowing / Hostility** (clustered episodes, self-validating counterfactual cache, live anisotropic noise floors, continuous-time rolling presence gate, p-value-gated reactivity, coincidence baseline, and 23-column `audit_table`).
     * `score_coorbital_persistence.m` — Standalone Stage 2 symmetric, strictly duration-invariant **Co-Orbital Persistence Index** (universal 3D `P_sym`, tiers `T0`–`T2` / `INSUFFICIENT_SPAN`, universal `mutual_plane_deg`, plane-gated GEO 2D radial-longitudinal slot companion `out.geo_slot`, chunked continuous-time rolling MC 95% CIs, and zero $J_{22}$ directional bias). Primary Index 2 across all regimes.
@@ -70,7 +221,7 @@ Index 2 (Shadowing & Co-Orbital Persistence) combines three complementary Stage 
     * `run_batch_pairs.m` — One-click manifest-driven batch driver that loops over 10–100+ Target/Chaser pairs defined in `pairs_manifest.csv`, executes Stage 1 only for uncached pairs, invokes `prototyping_loop.m` inside an isolated function workspace per pair, logs failures without halting, performs automated Forward-vs.-Reversed reconciliation, and exports CSV/MAT results to `results/`.
     * `pairs_manifest.csv` — Flat CSV table listing Target/Chaser pairs, CSV paths, UTC windows, sampling steps (`dt_min = 15` GEO, `dt_min = 1` LEO), archetypes, and `enabled` flags consumed by `run_batch_pairs.m`.
 
-### Recommended Directory Layout (For Multi-Pair Batch Runs)
+#### Recommended Directory Layout (For Multi-Pair Batch Runs)
 
 ```text
 rpo_toolbox/
@@ -83,7 +234,7 @@ rpo_toolbox/
 └── results/                    % Auto-created CSV tables, pair evaluation, error log & MAT archive
 ```
 
-### Conventions Used Everywhere
+#### Conventions Used Everywhere
 
 * **Reference Frame:** Input Space-Track GP CSVs must satisfy `REF_FRAME == "TEME"` (standard Space-Track TLE definition). All propagated inertial state vectors and covariances are returned in **ICRF** (`'inertial'` in `propagateOrbit`), eliminating manual ITRF $\to$ PEF $\to$ TEME EOP round-trip errors and TEME-of-date precession ($\sim 50.3''/\text{yr}$). Fields `.r_teme` and `.v_teme` are retained on output structs as backward-compatible aliases of `.r_icrf` and `.v_icrf`. Relative states from `teme_to_ric` are returned in Target-centered **RIC**.
 * **Time Standard:** All timestamps are standardized to **UTC**. Unzoned `datetime` values and unzoned ISO-8601 strings are interpreted as UTC; zoned `datetime` objects and strings with `'Z'` or `+/-HH:MM` offsets are automatically converted to UTC.
@@ -97,7 +248,7 @@ rpo_toolbox/
 
 ---
 
-## Which Function Should I Use? (Full 13-File Architecture Summary)
+### Which Function Should I Use? (Full 13-File Architecture Summary)
 
 | File | Stage | Code Structure | Purpose | Primary Inputs |
 | :--- | :--- | :--- | :--- | :--- |
@@ -108,7 +259,7 @@ rpo_toolbox/
 | **`extract_rpo_observables.m`** | 1 | Main function + 4 local helpers (1 nested callback) | Build a complete, threshold-free RPO dataset (`obs`) for a Target/Chaser pair | Target CSV, Chaser CSV, `t_start`, `t_end`, `dt` |
 | **`get_regime_defaults.m`** | 2 | Single standalone function | Return regime-consistent GEO/MEO/LEO zones, noise floors, softening scales, plane caps, policy flag thresholds, and sweep grids | `a_med_m` and/or `regime_override` |
 | **`cluster_maneuver_episodes.m`** | 2 | Main function + 5 local helpers | Merge smeared raw CDM triggers into physical maneuver episodes before clipping + compute periodic `da_net_m` | `cdm_arr`, `tle_tbl`, `t_start`, `t_end`, `opts` |
-| **`generate_rpo_mc_ensemble.m`** | 2A | Main function + 3 local helpers | Generate reusable `(n_mc × N)` correlated MC trajectories + matching `mc.nom` in RAM | `obs` + optional `mc_opts` |
+| **`generate_rpo_mc_ensemble.m`** | 2A | Main function + 3 local helpers | Generate reusable `(n_mc x N)` correlated MC trajectories + matching `mc.nom` in RAM | `obs` + optional `mc_opts` |
 | **`eval_rpo_metric.m`** | 2A | Single standalone function | Score any 1-line `@(s)` formula across deterministic + MC runs with unbiased NaN/CI and `det == 0` handling | `mc` + `@(s)` handle + label |
 | **`score_rpo_prototype.m`** | 2B | Main function + 14 local helpers | Vectorized Space Safety / Dangerousness + clustered Counterfactual Shadowing / Hostility scorer | `obs`, `cfg`, optional `cdm_table`, optional `mc` |
 | **`score_coorbital_persistence.m`** | 2D | Main function + 11 local helpers | Symmetric, strictly duration-invariant 3D + GEO 2D Co-Orbital Persistence Index (`P_sym`, `geo_slot`, `mutual_plane_deg`, tiers, 95% MC CIs) | `obs`, optional `cfg`, optional `mc` |
@@ -117,9 +268,9 @@ rpo_toolbox/
 
 ---
 
-## Stage 1 — Core Propagation & Observable Extraction (Frozen)
+### Stage 1 — Core Propagation & Observable Extraction (Frozen)
 
-### 1. `propagate_tle_teme`
+#### 1. `propagate_tle_teme`
 
 ```matlab
 [r_icrf, v_icrf, tle_struct] = propagate_tle_teme(tle_input)
@@ -142,7 +293,7 @@ Key features:
 
 ---
 
-### 2. `detect_maneuver_tle_pair`
+#### 2. `detect_maneuver_tle_pair`
 
 ```matlab
 res = detect_maneuver_tle_pair(tle1, tle2)
@@ -151,7 +302,7 @@ res = detect_maneuver_tle_pair(tle1, tle2, opts)
 
 Determines whether an unmodeled orbital maneuver occurred between two TLEs of the same satellite, isolates `t_burn`, and tests whether the pre- and post-burn orbits physically intersect.
 
-#### Methodology
+##### Methodology
 1. **Validation & Ordering:** Asserts matching `SatelliteCatalogNumber` and automatically orders chronological epochs ($t_2 \ge t_1$, recording `inputs_swapped`).
 2. **Short- & Long-Gap Guards:** Skips CDM when $\Delta t < \text{cdm\_min\_gap\_sec}$ (default $600\text{ s}$) to prevent revision-noise false alarms. When the gap spans $> 110$ orbital revolutions (computed using semi-major axis $a$ rather than epoch radius $r_0$), falls back cleanly to terminal $\Delta a$ and $\Delta r$ checks.
 3. **Eccentricity-Aware Grid & 72-State $J_2$ STM + Lyapunov Gramian:**
@@ -179,7 +330,7 @@ Determines whether an unmodeled orbital maneuver occurred between two TLEs of th
 
 ---
 
-### 3. `get_expected_orbital_state`
+#### 3. `get_expected_orbital_state`
 
 ```matlab
 final_state = get_expected_orbital_state(csv_filepath, target_epochs)
@@ -211,7 +362,7 @@ Estimates continuous ICRF states, osculating orbital elements, and propagated $3
 
 ---
 
-### 4. `teme_to_ric`
+#### 4. `teme_to_ric`
 
 ```matlab
 rel = teme_to_ric(s_target, s_chaser)
@@ -228,7 +379,7 @@ Converts synchronized Target and Chaser inertial states into Target-centered **R
 
 ---
 
-### 5. `extract_rpo_observables` (Stage 1 Driver)
+#### 5. `extract_rpo_observables` (Stage 1 Driver)
 
 ```matlab
 obs = extract_rpo_observables(target_csv, chaser_csv, t_start, t_end, dt)
@@ -243,9 +394,26 @@ Runs `get_expected_orbital_state` in a single pass per satellite, transforms to 
 
 ---
 
-## Stage 2 — Regime Defaults, Episode Clustering & Policy Scorers
+### Stage 1 Options & Automatic Regime Defaults
 
-### 6. `get_regime_defaults`
+| Regime | Semi-Major Axis $a$ | `tle_sigma_r` `[R, I, C]` ($\text{m}$) | `tle_sigma_v` Hill `[vR, vI, vC]` ($\text{m/s}$) | `tle_sigma_a` ($\text{m}$) | `cdm_dv_thresh` ($\text{m/s}$) | `da_maneuver_thresh` ($\text{m}$) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **LEO** | $a < 10{,}000\text{ km}$ | `[200, 1500, 300]` | `[0.22, 0.04, 0.12]` | `25` | `0.10` | `1000` |
+| **MEO / HEO** | $10{,}000 \le a < 35{,}000\text{ km}$ | `[300, 2000, 400]` | `[0.06, 0.03, 0.10]` | `50` | `0.08` | `800` |
+| **GEO** | $a \ge 35{,}000\text{ km}$ | `[300, 2500, 500]` | `[0.022, 0.015, 0.030]` | `80` | `0.05` | `500` |
+
+Key Stage 1 tuning options (`opts` / `opts.toolbox_opts`):
+* `cdm_false_alarm_rate` (default `1e-3`): Target CFAR tail probability $\alpha$ for the Satterthwaite–Welch test.
+* `use_cfar_thresh` (default `true`): Set `false` to revert to legacy `J*/J_det > cdm_detect_ratio_thresh`.
+* `include_j2_stm` (default `true`): Toggle $J_2$ gravity gradient inside the CDM STM/Gramian ODE.
+* `burn_intersect_sigma` (default `3.0`) / `burn_intersect_tol` (default `[]`): Controls orbit-intersection gating for single-impulse switching vs. `"maneuver_unobserved_transfer"`.
+* `kinematic_blend_vel` (default `true`): Includes $\dot{w}\Delta\mathbf{r}$ in `.v_icrf` so relative velocities match position derivatives inside blended gaps.
+
+---
+
+### Stage 2 — Regime Defaults, Episode Clustering & Policy Scorers
+
+#### 6. `get_regime_defaults`
 
 ```matlab
 def = get_regime_defaults(a_med_m)
@@ -266,7 +434,7 @@ All Stage 2 callers pass the **pair-symmetric semi-major axis** `a_med = mean([m
 | `R_slot_m` (inner operational slot box) | `5 km` | `25 km` | `42164e3 * deg2rad(0.1)` (`73.590 km`) |
 | `R_prox_m` (outer neighborhood) | `25 km` | `100 km` | `250 km` ($\sim 0.34^\circ$ RF beamwidth) |
 | `W_roll_days` (rolling persistence window) | `1 day` (`24 hr`) | `2 days` (`48 hr`) | `7 days` (`168 hr`) |
-| `pres_roll_frac` / `slot_roll_frac` | `0.50` / `0.50` (`>= 12 hr/1d`) | `0.50` / `0.50` (`>= 24 hr/2d`) | `0.50` / `0.50` (`>= 84 hr/7d`) |
+| `pres_roll_frac` / `slot_roll_frac` | `0.50` / `0.50` ($\ge 12\text{ hr/1d}$) | `0.50` / `0.50` ($\ge 24\text{ hr/2d}$) | `0.50` / `0.50` ($\ge 84\text{ hr/7d}$) |
 | `geo_slot_max_plane_deg` (GEO 2D plane cap) | `NaN` | `NaN` | `5.0 deg` |
 | `flag_active_ep_min` / `flag_active_share_min` | `2` / `0.25` | `2` / `0.25` | `2` / `0.25` |
 | `flag_reactive_min` / `flag_reactive_p_max` | `2` / `0.10` | `2` / `0.10` | `2` / `0.10` |
@@ -279,7 +447,7 @@ All Stage 2 callers pass the **pair-symmetric semi-major axis** `a_med = mean([m
 
 ---
 
-### 7. `cluster_maneuver_episodes`
+#### 7. `cluster_maneuver_episodes`
 
 ```matlab
 episodes = cluster_maneuver_episodes(cdm_arr, tle_tbl, t_start, t_end, opts)
@@ -297,7 +465,7 @@ Collapses multi-day smeared Space-Track CDM triggers into distinct physical mane
 
 ---
 
-### 8. `score_rpo_prototype`
+#### 8. `score_rpo_prototype`
 
 ```matlab
 scores = score_rpo_prototype(obs)
@@ -306,7 +474,7 @@ scores = score_rpo_prototype(obs, cfg, cdm_table, mc)
 
 Encapsulates Space Safety / Dangerousness and Counterfactual Shadowing in open, duration-invariant physical units (no saturating `0–100` curves), using pair-symmetric `a_med` for regime inference:
 
-#### A. Space Safety Risk / Dangerousness (`scores.safety`)
+##### A. Space Safety Risk / Dangerousness (`scores.safety`)
 * **Rotating Hill-Frame Velocity Everywhere:** Uses `obs.rel.rel_speed_ric` (eliminating the $\sim 14.6\text{ m/s}$ GEO $\boldsymbol{\omega}\times\mathbf{r}$ inertial-speed artifact at 200 km while converging smoothly to exact collision velocity as $r \to 0$).
 * **Confirmed-Mask Enforcement:** Masks `range`, `r_ric`, `range_rate`, and `rel_speed_ric` by `obs.confirmed_mask`.
 * **True 3D Correlated Mahalanobis Distance:** Evaluates $d_{\text{mahal}}(k) = \sqrt{\mathbf{r}_{\text{ric}}(k)^T \mathbf{P}_{\text{rel,ric}}(k)^{-1} \mathbf{r}_{\text{ric}}(k)}$ from Stage 1's `obs.rel.P_rel_ric` (falling back to static `sigma_r_m` only if missing/singular or when `mc` was built with `store_ric = false`).
@@ -314,10 +482,10 @@ Encapsulates Space Safety / Dangerousness and Counterfactual Shadowing in open, 
 * **Honest $P_c$ Separation (`peak_pc` vs. `peak_pc_upper_bound`):**
   * `scores.safety.peak_pc` is populated **only when real owner-operator CDMs are provided** (`cdm_table` non-empty, `pc_source == "CDM"`). On TLE-only runs, `peak_pc = NaN` (`pc_source == "TLE_only_no_CDM"`).
   * `scores.safety.peak_pc_upper_bound` retains the covariance-free Alfano worst-case geometric ceiling $\min(1, (R_{\text{HBR}} / \max(r_{\min}, R_{\text{HBR}}))^2 e^{-1})$ (with `ci95.peak_pc_upper_bound`) strictly as a secondary upper bound—never to be cited as an operational collision probability. TLE-only safety rankings should lead with covariance-aware `min_d_mahal_sigma`, `time_inside_3sigma_hr`, and `peak_leaky_exposure_hr`.
-* **Unified Vectorized MC Path:** Passing `mc` (or `cfg.mc`) runs the exact same vectorized kernel across `(n_mc × N)` draws and populates `scores.safety.ci95` for every metric (`min_range_km`, `min_d_mahal_sigma`, `peak_pc`, `peak_pc_upper_bound`, `time_inside_3sigma_hr`, `time_inside_R_safe_hr`, `peak_h_inst`, `peak_leaky_exposure_hr`).
+* **Unified Vectorized MC Path:** Passing `mc` (or `cfg.mc`) runs the exact same vectorized kernel across `(n_mc x N)` draws and populates `scores.safety.ci95` for every metric (`min_range_km`, `min_d_mahal_sigma`, `peak_pc`, `peak_pc_upper_bound`, `time_inside_3sigma_hr`, `time_inside_R_safe_hr`, `peak_h_inst`, `peak_leaky_exposure_hr`).
 * **Fast Sweep Bypass:** Setting `cfg.skip_safety = true` skips Section 2 cleanly (returning `scores.safety = struct()`) while keeping shared `confirmed_mask` and `dt_hr_vec` active for Section 3—used by Section 4C's sensitivity sweep.
 
-#### B. Operational-Decision Attribution / Counterfactual Shadowing (`scores.shadowing`)
+##### B. Operational-Decision Attribution / Counterfactual Shadowing (`scores.shadowing`)
 *(High-precision kinematic actor-attribution supplement in **LEO**; diagnostic-only in **GEO** due to $J_{22}$ EWSK aliasing.)*
 
 * **Clean Propagation & Self-Validating 9-Field Cache (`cf_cache`):** Propagates clean pre-episode vs. post-episode Chaser TLEs over `[t_post_clean, min(t_post_clean + cf_horizon, next_ep.t_pre_clean, t_end)]` with matched `'IncludeJ2'`, plus a full 3D unclamped horizon projection whenever truncated or shorter than one Target orbital period (`cf_short_span == true`). Caches pure kinematics (`events`, unclipped `tgt_episodes_all`, `chs_episodes`) keyed on 9 propagation-affecting fields (`case_tag`, `t_start`, `t_end`, `cf_horizon_days`, `cluster_gap_hr`, `settle_buffer_tles`, `pre_buffer_tles`, `n_stencil`, `include_j2`). Any mismatch triggers automatic recomputation with a console notice.
@@ -325,15 +493,15 @@ Encapsulates Space Safety / Dangerousness and Counterfactual Shadowing in open, 
   * **Anisotropic Unrefreshed CW Noise Floors:** Computes $\sigma_{\Delta\bar{r}}$ (exact correlated mean-age formula), $\sigma_{\Delta r_{\min}}$ (dual-$t_{\min}$ formula with consistent Chaser+Target anisotropic $\mathbf{\Sigma} = \operatorname{diag}(\sigma_R^2,\sigma_I^2,\sigma_C^2)$ accounting for same-interval vs. distinct-interval Target covariance), and $\sigma_{v,\text{sec}} = \frac{3}{2} n_{\text{tgt}}\sqrt{2}\sigma_a$.
   * **Same-Epoch 1-Orbit Signed Drift & Co-Longitude Deadband:** Anchors `v_I_sec_pre` and `v_I_sec_post` over a shared periodic 1-orbit stencil at `t_post_clean`, evaluates closing drift using `-sign(I_post)` when outside the $2\sigma_I$ deadband and non-straddling (`sign(I_post) == sign(I_pre_post)`), and records `NaN` in `audit_table` whenever the deadband drift-magnitude branch runs.
   * **Braking-Capture Guard & Precedence:** Normal spans evaluate `is_braking_capture` (in-neighborhood, `mean_range_post <= R_prox`, statistically significant drift arrest, and post-burn `not_receding_post`) ahead of `is_departure`, preventing textbook loiter-insertion braking burns from being mislabeled as `DEPARTURE` while eliminating sub-noise false positives on neutral adjacent-slot burns.
-  * **Four-Gate `REACTIVE` & Coincidence Baseline:** Dynamically pairs each Chaser episode against the exact causal-eligible significant Target pool (`elig_tgt_causal`, whose `[min_react_lag_hr, react_win_hr]` window overlaps `[t_start, t_end]`), preventing tiny or simultaneous Target ticks from masking earlier major burns. Exports symmetric nearby denominator `hostile_maneuver_share` (`n_hostile / n_nearby_chs_episodes`, including inward approaches and outward avoidance burns across `1.5 * R_prox`), dual reactivity metrics (`reactive_tgt_response_frac` $\in [0, 1]$ and `reactive_ep_per_tgt_ep` $\ge 0$), supporting coincidence baseline (`p_coinc`, `expected_reactive`, `excess_reactive_count`, `excess_reactive_per_30d`, exact upper-tail `binom_p_value` via `betainc`), open `/30d` confirmed and in-proximity rates, confirmed dwell fractions `< R_slot` and `< R_prox`, continuous-time rolling peak proximity dwell (`peak_roll_dwell_prox_hr`, `W_roll_hr`, `short_window_for_presence` via local helper `compute_peak_rolling_dwell_1d` using sorted `unique(t_hr)` + left/right-anchored linear interpolation), and a **23-column `audit_table`**.
+  * **Four-Gate `REACTIVE` & Coincidence Baseline:** Dynamically pairs each Chaser episode against the exact causal-eligible significant Target pool (`elig_tgt_causal`, whose `[min_react_lag_hr, react_win_hr]` window overlaps `[t_start, t_end]`), preventing tiny or simultaneous Target ticks from masking earlier major burns. Exports symmetric nearby denominator `hostile_maneuver_share` (`n_hostile / n_nearby_chs_episodes`, including inward approaches and outward avoidance burns across `1.5 * R_prox`), dual reactivity metrics (`reactive_tgt_response_frac` $\in [0, 1]$ and `reactive_ep_per_tgt_ep` $\ge 0$), supporting coincidence baseline (`p_coinc`, `expected_reactive`, `excess_reactive_count`, `excess_reactive_per_30d`, exact upper-tail `binom_p_value` via `betainc`), open `/30d` confirmed and in-proximity rates, confirmed dwell fractions $< R_{\text{slot}}$ and $< R_{\text{prox}}$, continuous-time rolling peak proximity dwell (`peak_roll_dwell_prox_hr`, `W_roll_hr`, `short_window_for_presence` via local helper `compute_peak_rolling_dwell_1d` using sorted `unique(t_hr)` + left/right-anchored linear interpolation), and a **23-column `audit_table`**.
   * **Duration-Invariant & Significance-Gated Boolean Flags (from `get_regime_defaults`):**
-    * `flag_sustained_presence`: `peak_roll_dwell_prox_hr >= pres_roll_frac * W_roll_hr` (`>= 84 hr/7d` GEO, `>= 24 hr/2d` MEO, `>= 12 hr/1d` LEO). Replaces the legacy cumulative `72 hr` / `25%` gate—fixing both LEO false negatives and inclined-GEO cumulative false positives, and agreeing 100% with `score_coorbital_persistence.m`'s `T1`/`T2` threshold.
+    * `flag_sustained_presence`: `peak_roll_dwell_prox_hr >= pres_roll_frac * W_roll_hr` ($\ge 84\text{ hr/7d}$ GEO, $\ge 24\text{ hr/2d}$ MEO, $\ge 12\text{ hr/1d}$ LEO). Replaces the legacy cumulative `72 hr` / `25%` gate—fixing both LEO false negatives and inclined-GEO cumulative false positives, and agreeing 100% with `score_coorbital_persistence.m`'s `T1`/`T2` threshold.
     * `flag_active_maintenance`: `flag_sustained_presence && (n_hostile >= 2) && (hostile_maneuver_share >= 0.25)`.
     * `flag_elevated_reactivity`: `(n_reactive >= 2) && (coinc.excess_reactive > 0) && isfinite(coinc.binom_p_value) && (coinc.binom_p_value <= 0.10)`.
 
 ---
 
-### 9. `score_coorbital_persistence` (Stage 2D — Symmetric 3D & GEO 2D Co-Orbital Persistence Index)
+#### 9. `score_coorbital_persistence` (Stage 2D — Symmetric 3D & GEO 2D Co-Orbital Persistence Index)
 
 ```matlab
 out = score_coorbital_persistence(obs)
@@ -346,7 +514,7 @@ A standalone, fully symmetric, strictly duration-invariant Stage 2 scorer (`out.
 2. **Universal mutual orbital-plane angle** (`out.mutual_plane_deg`) — confirmed median angle (degrees) between the Target and Chaser specific angular momentum vectors $\mathbf{h}_t = \mathbf{r}_t \times \mathbf{v}_t$ and $\mathbf{h}_c = \mathbf{r}_c \times \mathbf{v}_c$.
 3. **GEO-only 2D radial-longitudinal slot companion channel** (`out.geo_slot`) — plane-gated channel detecting equatorial inspectors parked at the longitude of inclined GEO targets.
 
-#### Methodology
+##### Methodology
 1. **Symmetric Pair Setup:** Infers regime and orbital period $T_{\text{orb}}$ from `a_med = mean([median(obs.s_tgt.a, 'omitnan'), median(obs.s_chs.a, 'omitnan')], 'omitnan')` and pulls regime scales (`R_slot_m`, `R_prox_m`, `W_roll_days`, `sigma_soft_km`, `pres_roll_frac`, `slot_roll_frac`, `geo_slot_max_plane_deg`) from `get_regime_defaults(a_med)`.
 2. **Exact Continuous-Time Rolling Schedule (Chunked for Low RAM):** `build_rolling_schedule` sorts/deduplicates timestamps via `unique(t_hr)` and automatically selects an exact integer-offset fast path (`sliding_uniform`) on uniform grids (e.g., 1-min LEO, 15-min GEO) or precomputed left- and right-anchored `discretize` linear-interpolation indices (`sliding`) on non-uniform grids. `eval_persistence_block` evaluates chunks of `mc_chunk_rows = 100` rows at a time, keeping temporary RAM `< 100 MB` even on 83,521-epoch 1-minute LEO grids.
 3. **Three Strictly Duration-Invariant Rolling Terms** (all invariant to both far-field and outer-neighborhood window padding):
@@ -384,9 +552,9 @@ A standalone, fully symmetric, strictly duration-invariant Stage 2 scorer (`out.
 
 ---
 
-## Stage 2 Rapid Prototyping Guide (`prototyping_loop.m`)
+### Stage 2 Rapid Prototyping Guide (`prototyping_loop.m`)
 
-### 10. Driver Layout & Daily Workflow
+#### 10. Driver Layout & Daily Workflow
 
 `prototyping_loop.m` is split into five numbered MATLAB sections (`%%`) plus bottom-of-file local helpers. It operates identically whether run directly for a single case (`BATCH_MODE = false`) or invoked automatically by `run_batch_pairs.m` (`BATCH_MODE = true`):
 
@@ -402,63 +570,63 @@ A standalone, fully symmetric, strictly duration-invariant Stage 2 scorer (`out.
 
 ---
 
-### 11. Prototyping with 1-Line CI Formulas (Section 4A)
+#### 11. Prototyping with 1-Line CI Formulas (Section 4A)
 
-Section 4A evaluates vectorized `@(s)` anonymous functions across both `mc.nom` (`1 × N` deterministic) and `mc` (`n_mc × N` correlated MC ensemble) via `eval_rpo_metric` and prints tables **automatically**. Every evaluated metric is appended to `mc_results`, which `run_batch_pairs.m` also exports automatically to `results/batch_mc_formulas.csv`—meaning any 1-liner added, edited, removed, or grouped here immediately propagates to multi-pair batch runs with **zero edits to `run_batch_pairs.m`**.
+Section 4A evaluates vectorized `@(s)` anonymous functions across both `mc.nom` (`1 x N` deterministic) and `mc` (`n_mc x N` correlated MC ensemble) via `eval_rpo_metric` and prints tables **automatically**. Every evaluated metric is appended to `mc_results`, which `run_batch_pairs.m` also exports automatically to `results/batch_mc_formulas.csv`—meaning any 1-liner added, edited, removed, or grouped here immediately propagates to multi-pair batch runs with **zero edits to `run_batch_pairs.m`**.
 
-#### Canonical Labels & Noise-Softened `1/r` Kernels
+##### Canonical Labels & Noise-Softened `1/r` Kernels
 * **12 Canonical Formula Names:** Section 4A uses fixed, regime-independent formula names (e.g., `'Dwell fraction < R_slot [-]'`, `'Peak rolling dwell < R_prox [hr]'`) rather than interpolating numeric radii/days into label strings. Regime and physical scale metadata (`regime`, `R_slot_km`, `R_prox_km`, `W_roll_days`) are exported as separate columns in `batch_mc_formulas.csv` via `mc_meta`, preventing label fragmentation during cross-regime pivoting and plotting.
 * **Noise-Softened Distance Kernel:** All five `1/r`-based formulas use `hypot(s.range(:, m)/1e3, sigma_soft_km)` (and `1 / R_prox_eff_km` in hinge terms so hinges vanish identically at $r = R_{\text{prox}}$), preventing $r \to 0$ singularities and mitigating 3D Rician noise distortion on sub-$\sigma$ LEO approaches.
 * **Clean Zero-Value Relative CIs (`eval_rpo_metric.m`):** `rel_ci_half_pct` falls back to the MC median **only** when `isnan(det_val)` (true conditional `0/0` metrics like harmonic distance). Whenever `det_val == 0` (e.g., zero slot dwell whose MC draws straddle `R_slot`), `eval_rpo_metric` returns `NaN` consistently in both the Command Window (`N/A`) and `batch_mc_formulas.csv`. Console tables format values with `%9.4g` so small nonzero hazards (e.g., `1.841e-05`) do not visually round to `0.0000`.
 
-#### Available Inputs Inside `@(s)`
+##### Available Inputs Inside `@(s)`
 * **Trajectory fields on `s`:** `s.range` ($\text{m}$), `s.rel_speed_ric` ($\text{m/s}$), `s.range_rate` ($\text{m/s}$, negative = closing), and `s.R`, `s.I`, `s.C` ($\text{m}$, when `store_ric = true`).
-* **Precomputed Section 4A variables:** `m` (`1 × N` confirmed mask), `dt_hr` (`n_valid × 1` trapezoidal weights in hours), `dt_hr_full` (`1 × N`), `T_conf_hr` (total confirmed hours), `R_slot_km`, `R_prox_km`, `R_safe_m`, `W_roll_days`, `W_roll_hr`, `sigma_soft_km`, `R_prox_eff_km`.
+* **Precomputed Section 4A variables:** `m` (`1 x N` confirmed mask), `dt_hr` (`n_valid x 1` trapezoidal weights in hours), `dt_hr_full` (`1 x N`), `T_conf_hr` (total confirmed hours), `R_slot_km`, `R_prox_km`, `R_safe_m`, `W_roll_days`, `W_roll_hr`, `sigma_soft_km`, `R_prox_eff_km`.
 * **Built-in local helpers (at bottom of `prototyping_loop.m`):**
   * `quantile_rows(M, p)` — row-wise percentile across columns (noise-resistant alternative to `max`).
   * `max_rolling_integral(X_valid, m, dt_hr_full, W_roll_hr)` — peak sliding-window time integral (gives duration-invariant peak intensity that isn't diluted by quiet padding).
 
-#### How to Add, Disable, or Categorize 1-Liners
+##### How to Add, Disable, or Categorize 1-Liners
 * **Add:** Append a 2-line `'Canonical Label', @(s) ...;` pair inside `danger_formulas` or `presence_formulas`, then press **`Ctrl+Enter`**.
 * **Disable/Delete:** Comment out (`%`) or delete both lines of the pair; it is automatically omitted from `batch_mc_formulas.csv`.
 * **Add a Category:** Define a new cell array (e.g., `geometry_formulas`) below `presence_formulas` and append one row `{'CATEGORY HEADER', geometry_formulas}` to `groups`.
 
-#### Four Rules for Bug-Free 1-Liners
-1. **Always reduce across dimension `2`:** Every `@(s)` must return an `(n_runs × 1)` column vector (`min(..., [], 2)`, `max(..., [], 2)`, `* dt_hr`).
-2. **Always use element-wise `./` and `.*` between `(n_runs × 1)` vectors:** Matrix `/` solves a linear system and corrupts CIs to `[0, 0]`.
-3. **Integrate with `* dt_hr`, never `trapz`:** Multiplying `(n_runs × n_valid) * (n_valid × 1)` respects `m = mc.valid_mask` without bridging across unconfirmed transfer gaps.
+##### Four Rules for Bug-Free 1-Liners
+1. **Always reduce across dimension `2`:** Every `@(s)` must return an `(n_runs x 1)` column vector (`min(..., [], 2)`, `max(..., [], 2)`, `* dt_hr`).
+2. **Always use element-wise `./` and `.*` between `(n_runs x 1)` vectors:** Matrix `/` solves a linear system and corrupts CIs to `[0, 0]`.
+3. **Integrate with `* dt_hr`, never `trapz`:** Multiplying `(n_runs x n_valid) * (n_valid x 1)` respects `m = mc.valid_mask` without bridging across unconfirmed transfer gaps.
 4. **Keep custom helper functions at the very bottom of `prototyping_loop.m`:** MATLAB requires all script-local functions to stay at the end of the file.
 
 ---
 
-### 12. Adding Another Complex Multi-Step Scorer (Using `score_coorbital_persistence.m` as Template)
+#### 12. Adding Another Complex Multi-Step Scorer (Using `score_coorbital_persistence.m` as Template)
 
 Create a standalone `.m` file whenever a prototype requires **stateful loops**, **maneuver-episode logic**, **custom orbit propagation**, or **external metadata** (such as a future `score_transparency_prototype.m` / `score_opacity_prototype.m` reading UN/ITU/CONFERS transparency records). `score_coorbital_persistence.m` serves as the live reference implementation of this pattern:
 
-#### Step 1: Create `score_my_index.m` Following the Stage 1/2 Contract
+##### Step 1: Create `score_my_index.m` Following the Stage 1/2 Contract
 * Accept `(obs, cfg, mc)` (plus any optional metadata table).
 * Infer regime symmetrically using `a_med = mean([median(obs.s_tgt.a, 'omitnan'), median(obs.s_chs.a, 'omitnan')], 'omitnan')` and pull shared defaults from `get_regime_defaults(a_med)`.
 * Respect `obs.confirmed_mask`, `obs.rel.rel_speed_ric`, and `obs.rel.P_rel_ric`; reuse `cluster_maneuver_episodes` if maneuver episodes are needed.
 * Return `out.cache = []` (if lightweight) or a self-validating `out.cache = struct('data', ..., 'cache_key', key)` (if heavy).
 
-#### Step 2: Wire It Into `prototyping_loop.m` (Batch-Ready 3 Hooks)
+##### Step 2: Wire It Into `prototyping_loop.m` (Batch-Ready 3 Hooks)
 1. **Section 0 (Interactive switches inside `if ~exist('BATCH_MODE','var') || ~BATCH_MODE`):** Add `RUN_MY_INDEX = true;`.
 2. **Sections 1 & 2 (Cache cleanup):** Add `my_cache` to both `clear` lines.
 3. **Section 4 (Add a `4E` block after `4D`):** Guard both `RUN_MY_INDEX` and `my_cache`, omit physical radii so multi-regime batch runs stay automatic, attach to `extra_scores.my_index = res_my`, and wrap console printouts in `if ~BATCH_MODE`.
 
 Because `run_batch_pairs.m` collects `extra_scores` automatically, `pair_details(k).extra_scores.my_index` is immediately archived in `results/batch_full_results.mat` for every pair with **zero edits to `run_batch_pairs.m`**.
 
-#### Step 3 *(Optional)*: Promote Key Scalars Into `results/batch_summary.csv`
+##### Step 3 *(Optional)*: Promote Key Scalars Into `results/batch_summary.csv`
 Once output fields stabilize, append the new column name(s) to the **end** of `summary_vars` in Section 3 of `run_batch_pairs.m` (preserving existing column indices) and extract them with `NaN`/`""` fallbacks inside `pack_summary_row(...)`.
 
 ---
 
-### 13. 4-Archetype Calibration Suite (`get_case_registry` & `RUN_BENCHMARK_BATCH`)
+#### 13. 4-Archetype Calibration Suite (`get_case_registry` & `RUN_BENCHMARK_BATCH`)
 
 `get_case_registry()` at the bottom of `prototyping_loop.m` defines four contrasting public-TLE calibration benchmarks evaluated under identical regime-invariant Stage 2 policy parameters (`cfg_base` omits `R_slot_m`, `R_prox_m`, and `R_safe_scale_m` so GEO/MEO/LEO defaults resolve automatically per case):
 
 1. **`athena_luch` — Adversarial GEO Stalker:** Expected profile: *Low Space Safety Risk, T1 Stand-Off Co-Orbital Persistence*.
-2. **`geo_adj_control` — Adjacent-Slot Commercial GEO Negative Control ($0.2^\circ\text{–}0.3^\circ$, $\sim 150\text{–}220\text{ km}$):** Stress-tests adjacent-slot separation (`athena_paksat` serves as a real-world instance in `pairs_manifest.csv`).
+2. **`geo_adj_control` — Adjacent-Slot Commercial GEO Negative Control ($0.2^\circ\text{--}0.3^\circ$, $\sim 150\text{--}220\text{ km}$):** Stress-tests adjacent-slot separation (`athena_paksat` serves as a real-world instance in `pairs_manifest.csv`).
 3. **`geo_colocated_opacity` — Co-Located Cooperative Commercial GEO ($\sim 35\text{ km}$ box):** Demonstrates why public transparency/coordination (**Transparency / Opacity**) is required to distinguish coordinated co-location from covert stalking.
 4. **`mev1_intelsat901` — High-Proximity Cooperative Servicing:** Expected profile: *High Space Safety Risk* ($3\sigma$ intrusion) and *T2 Inner-Slot Co-Orbital Persistence*, motivating **Transparency / Opacity** to protect legitimate servicing.
 
@@ -466,11 +634,11 @@ Switch `active_case` in Section 0 and press **`F5`** to inspect any individual c
 
 ---
 
-### 14. One-Click Multi-Pair Batch Runner (`run_batch_pairs.m`)
+#### 14. One-Click Multi-Pair Batch Runner (`run_batch_pairs.m`)
 
 `run_batch_pairs.m` scales the entire Stage 1 $\to$ Stage 2 pipeline to 10, 20, or 100+ Target/Chaser pairs with a single **`F5`** press while keeping `prototyping_loop.m` as the sole source of truth for formulas and policy knobs.
 
-#### High-Level Architecture & Execution Logic
+##### High-Level Architecture & Execution Logic
 1. **Single Source of Truth (Zero Formula Drift):** Rather than duplicating Stage 2 code, `run_batch_pairs.m` invokes `prototyping_loop.m` directly for every enabled pair. Any edit to Section 4A formulas, Section 4B `cfg_base` weights/thresholds, or Section 4D complex scorers is automatically reflected across the entire batch.
 2. **Isolated Function Workspace per Pair:** Each pair runs inside the local helper `run_single_pair_isolated(cdef, sw)`, which injects `BATCH_MODE = true`, the pair's `cdef`, and the `sw` switches, then executes `prototyping_loop;`. Because MATLAB executes the script in the helper's private scope:
    * Loop variables (`p`, `manifest`, etc.) can never collide with script variables.
@@ -479,7 +647,7 @@ Switch `active_case` in Section 0 and press **`F5`** to inspect any individual c
 3. **Automatic, Resumable Stage 1 Caching:** Every pair maps deterministically to `cache_stage1/obs_<case_tag>.mat`. Stage 1 runs **only** if that `.mat` file is missing or `sw.RUN_STAGE1 == true`. If a 100-pair run is interrupted partway through, pressing `F5` again skips Stage 1 for every already-cached pair.
 4. **Per-Pair Fault Tolerance & Automated Fwd/Rev Reconciliation:** Each pair runs inside `try / catch` (failures log to `results/batch_errors.csv` without halting the batch). After all pairs finish, `build_pair_reconciliation` automatically matches every `<case>` with `<case>_reversed` to export `results/batch_pair_evaluation.csv`.
 
-#### Input Format: `pairs_manifest.csv`
+##### Input Format: `pairs_manifest.csv`
 Create a comma-separated file named `pairs_manifest.csv` in the toolbox root folder with one row per Target/Chaser pair (always include matching `<case_tag>` and `<case_tag>_reversed` rows to populate `batch_pair_evaluation.csv`):
 
 ```csv
@@ -501,7 +669,7 @@ iceyex36_cosmos2612_reversed,Adversarial_LEO_Stalker_Reversed,COSMOS_2612.csv,IC
 | `dt_min` | Numeric ($\text{min}$) | Stage 1 sampling cadence: standardize on **`15`** for GEO, **`5`** for MEO, and **`1`** for LEO (15-min LEO cadence severely aliases fast passes). |
 | `enabled` | `1` / `0` (logical) | Set to `1` to include the pair or `0` to stage future pairs without triggering missing-CSV errors. |
 
-#### Batch Configuration Switches (Section 0 of `run_batch_pairs.m`)
+##### Batch Configuration Switches (Section 0 of `run_batch_pairs.m`)
 
 | Variable / Switch | Default | Effect |
 | :--- | :--- | :--- |
@@ -514,11 +682,11 @@ iceyex36_cosmos2612_reversed,Adversarial_LEO_Stalker_Reversed,COSMOS_2612.csv,IC
 | `sw.RUN_SENSITIVITY_SWEEP` | `true` | Execute Section 4C 54-config discrete sensitivity sweep and populate min/max sensitivity columns in `batch_summary.csv`. |
 | `sw.RUN_COORBITAL_PERSISTENCE` | `true` | Execute Section 4D `score_coorbital_persistence` and populate the 9 3D `persist_*` columns plus the 5 GEO 2D slot & mutual-plane columns (`geo_slot_*`, `mutual_plane_deg`) in `batch_summary.csv` and `batch_pair_evaluation.csv`. |
 
-#### Output Files (`results/`)
+##### Output Files (`results/`)
 
 At completion, `run_batch_pairs.m` prints a compact 10-column preview table to the Command Window (`case_tag`, `archetype`, `regime`, `min_range_km`, `persist_P_sym`, `persist_tier`, `geo_slot_P_sym`, `geo_slot_tier`, `mutual_plane_deg`, `flag_active_maintenance`) and saves up to five files in `results/`:
 
-1. **`results/batch_summary.csv`** *(1 row per succeeded pair × **60 columns**)*
+1. **`results/batch_summary.csv`** *(1 row per succeeded pair $\times$ **60 columns**)*
    * **Metadata & Coverage (5):** `case_tag`, `archetype`, `regime`, `confirmed_pct`, `confirmed_days`
    * **Space Safety / Dangerousness (8):** `min_range_km`, `min_range_ci_lo`, `min_range_ci_hi`, `min_d_mahal_sigma`, `peak_pc` *(CDM-only; `NaN` on TLE-only runs)*, `time_inside_3sigma_hr`, `time_inside_R_safe_hr`, `peak_leaky_exposure_hr`
    * **Hostility / Shadowing Episode & Class Counts (10):** `n_tgt_ep`, `n_tgt_sig_ep`, `n_chs_ep`, `n_nearby_chs_ep`, `n_reactive`, `n_approach`, `n_sustainment`, `n_departure`, `n_neutral`, `n_hostile`
@@ -527,10 +695,10 @@ At completion, `run_batch_pairs.m` prints a compact 10-column preview table to t
    * **Promoted Stage 2B Diagnostics (7, cols 40–46):** `peak_pc_upper_bound`, `hostile_ep_per_30d_in_prox`, `p_coinc`, `expected_reactive`, `n_tgt_causal_elig`, `dwell_prox_hr`, `peak_roll_dwell_prox_hr`
    * **Stage 2D Universal 3D Co-Orbital Persistence (9, cols 47–55):** `persist_P_sym`, `persist_P_sym_ci_lo`, `persist_P_sym_ci_hi`, `persist_tier`, `persist_f_prox_roll`, `persist_f_slot_roll`, `persist_c_roll`, `persist_r_harm_soft_km`, `persist_orbits_prox`
    * **Stage 2D GEO 2D Slot Companion & Plane Angle (5, cols 56–60):** `geo_slot_P_sym`, `geo_slot_P_sym_ci_lo`, `geo_slot_P_sym_ci_hi`, `geo_slot_tier`, `mutual_plane_deg`
-2. **`results/batch_pair_evaluation.csv`** *(automated Forward-vs.-Reversed reconciliation — 1 row per matched pair × **20 columns**)*
+2. **`results/batch_pair_evaluation.csv`** *(automated Forward-vs.-Reversed reconciliation — 1 row per matched pair $\times$ **20 columns**)*
    * Columns: `base_pair`, `archetype`, `regime`, `min_range_km`, `min_d_mahal_sigma`, `persist_P_sym`, `persist_sym_err`, `persist_tier`, `fwd_hostile_30d`, `rev_hostile_30d`, `delta_hostile_30d`, `fwd_share`, `rev_share`, `delta_share`, `fwd_flag_maint`, `rev_flag_maint`, `geo_slot_P_sym`, `geo_slot_sym_err`, `geo_slot_tier`, `mutual_plane_deg`.
    * Verifies exact 3D and GEO 2D `P_sym` symmetry (`persist_sym_err == 0`, `geo_slot_sym_err == 0`) and summarizes directional maneuver asymmetry automatically.
-3. **`results/batch_mc_formulas.csv`** *(long-format Stage 2A output — 1 row per `(pair, formula)` × **12 columns**)*
+3. **`results/batch_mc_formulas.csv`** *(long-format Stage 2A output — 1 row per `(pair, formula)` $\times$ **12 columns**)*
    * Columns: `case_tag`, `archetype`, `regime`, `R_slot_km`, `R_prox_km`, `W_roll_days`, `formula`, `det`, `ci_lo`, `ci_hi`, `rel_ci_half_pct`, `valid_draw_frac`.
    * Uses 12 canonical formula labels across all regimes and pairs; adapts automatically to any Section 4A edits.
 4. **`results/batch_errors.csv`** *(written only if one or more pairs fail)*
@@ -541,11 +709,11 @@ At completion, `run_batch_pairs.m` prints a compact 10-column preview table to t
      ```matlab
      S = load('results/batch_full_results.mat');
      idx = find(string({S.pair_details.case_tag}) == "athena_luch", 1);
-     disp(S.pair_details(idx).res.shadowing.audit_table);         % 23-column episode audit
+     disp(S.pair_details(idx).res.shadowing.audit_table);          % 23-column episode audit
      disp(S.pair_details(idx).extra_scores.coorbital_persistence); % Full 3D + GEO 2D persistence struct + ci95
      ```
 
-#### Summary: Extending Formulas & Scorers Across Batch Runs
+##### Summary: Extending Formulas & Scorers Across Batch Runs
 
 | Modification | Edit `prototyping_loop.m`? | Edit `run_batch_pairs.m`? | Where Output Appears |
 | :--- | :--- | :--- | :--- |
@@ -557,13 +725,13 @@ At completion, `run_batch_pairs.m` prints a compact 10-column preview table to t
 
 ---
 
-## Experimental Validation & Computational Performance (20-Pair Benchmark)
+### Experimental Validation & Computational Performance (20-Pair Benchmark)
 
 The toolbox was validated across **20 distinct real-world satellite pairs** (**14 GEO, 6 LEO**) executed in both Forward and Reversed Target/Chaser orientations (**40 directed runs**, each with 1,000 correlated Monte Carlo realizations and a 54-configuration discrete sensitivity sweep). The benchmark spans **4 major spacefaring blocs** (Europe, Russia, China, USA) and **11 behavioral archetypes** (GEO and LEO inspectors, inclined GEO co-habitation, cooperative commercial servicing, GEO docking, benign adjacent GEO neighbors, benign close LEO formation flying, brief GEO and LEO flybys, and unrelated orbits).
 
 All **40/40 directed runs** completed with zero failures on a standard consumer laptop (**16 GB RAM**) in **44.6 minutes** from scratch:
 
-| Pipeline Stage | GEO (`15 min` cadence, 28–122 days, 28 runs) | LEO (`1 min` cadence, 38–48 days, 12 runs) | Share of Total Runtime |
+| Pipeline Stage | GEO (`15 min` cadence, 28–122 days, 28 runs) | LEO (`1 min` cadence, 28–48 days, 12 runs) | Share of Total Runtime |
 | :--- | :--- | :--- | :--- |
 | **Stage 1** (Orbital reconstruction & CDM) | `23.4 s` / run | `80.2 s` / run | `60.4%` (`26.9 min`) |
 | **Stage 2** (1,000 MC runs + 54-config sweep + persistence) | `18.4 s` / run | `45.3 s` / run | `39.6%` (`17.7 min`) |
@@ -573,78 +741,17 @@ Once Stage 1 `.mat` caches are written to disk, interactive Stage 2 scoring with
 
 ---
 
-## Stage 1 Options & Automatic Regime Defaults
+### Technical & Astrodynamic Implementation Notes
 
-| Regime | Semi-Major Axis $a$ | `tle_sigma_r` `[R, I, C]` ($\text{m}$) | `tle_sigma_v` Hill `[vR, vI, vC]` ($\text{m/s}$) | `tle_sigma_a` ($\text{m}$) | `cdm_dv_thresh` ($\text{m/s}$) | `da_maneuver_thresh` ($\text{m}$) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **LEO** | $a < 10{,}000\text{ km}$ | `[200, 1500, 300]` | `[0.22, 0.04, 0.12]` | `25` | `0.10` | `1000` |
-| **MEO / HEO** | $10{,}000 \le a < 35{,}000\text{ km}$ | `[300, 2000, 400]` | `[0.06, 0.03, 0.10]` | `50` | `0.08` | `800` |
-| **GEO** | $a \ge 35{,}000\text{ km}$ | `[300, 2500, 500]` | `[0.022, 0.015, 0.030]` | `80` | `0.05` | `500` |
+#### 4. Directional Minimum Detectable $\Delta V$ (MDV)
+* **In-track burns ($\Delta a \neq 0$):** Even a $0.02\text{--}0.05\text{ m/s}$ GEO burn produces $\sim 550\text{--}1370\text{ m}$ of $\Delta a$ and $\sim 5\text{--}13\text{ km/day}$ of secular along-track drift, making it reliably detectable.
+* **Radial / Cross-track burns ($\Delta a \approx 0$):** A $0.02\text{ m/s}$ non-tangential GEO burn produces only $\sim 270\text{ m}$ of displacement (below public TLE noise); reliable non-tangential GEO detection begins around $\sim 0.10\text{--}0.25\text{ m/s}$. Purely radial/cross-track burns on sub-orbit spans therefore appear `NEUTRAL`, which is physically unavoidable with public TLEs.
 
-Key Stage 1 tuning options (`opts` / `opts.toolbox_opts`):
-* `cdm_false_alarm_rate` (default `1e-3`): Target CFAR tail probability $\alpha$ for the Satterthwaite–Welch test.
-* `use_cfar_thresh` (default `true`): Set `false` to revert to legacy `J*/J_det > cdm_detect_ratio_thresh`.
-* `include_j2_stm` (default `true`): Toggle $J_2$ gravity gradient inside the CDM STM/Gramian ODE.
-* `burn_intersect_sigma` (default `3.0`) / `burn_intersect_tol` (default `[]`): Controls orbit-intersection gating for single-impulse switching vs. `"maneuver_unobserved_transfer"`.
-* `kinematic_blend_vel` (default `true`): Includes $\dot{w}\Delta\mathbf{r}$ in `.v_icrf` so relative velocities match position derivatives inside blended gaps.
-
----
-
-## Operational & Space-Policy Considerations
-
-### 1. GEO $J_{22}$ EWSK Directional Aliasing & Why GEO Uses Symmetric Persistence
-In GEO, Earth's triaxial $J_{22}$ gravity gradient accelerates every satellite in a given longitude quadrant in the same fixed direction (eastward between $\sim 11.5^\circ\text{ W}$ and $\sim 75^\circ\text{ E}$; westward between $\sim 105^\circ\text{ W}$ and $\sim 11.5^\circ\text{ W}$). Because SDP4 accurately models $J_{22}$, routine bi-weekly East–West Station-Keeping (EWSK) burns always push in the opposite direction. Against a 5-day ballistic no-burn counterfactual, whichever commercial neighbor sits **downwind** consistently bends toward its **upwind** neighbor (`SUSTAINMENT`), while the upwind neighbor's identical EWSK bends away (`DEPARTURE`).
-* **Empirical demonstration:** On `athena_paksat_reversed` (benign PakSat-1R downwind of Athena-Fidus at $38^\circ\text{ E}$), PakSat-1R logs `6` hostile episodes (`40.0%` share, `0` departures, robustly across the 54-config sweep), while the exact same PakSat-1R trajectory logs `0` hostile episodes (`8` departures) when placed upwind of Luch in `paksat_luch_reversed`.
-* **Architectural solution:** In GEO, `score_coorbital_persistence.m` measures proximity symmetrically (`persist_sym_err == 0`, `geo_slot_sym_err == 0`), cleanly separating `T0_Transient` (`0.000–0.084`), `T1_Prox_CoOrbital` (`0.431–0.460`), and `T2_Slot_CoOrbital` (`0.698–0.847`), leaving authorization and actor attribution to the **Transparency / Opacity Index**. In **LEO**, where no synchronous $J_{22}$ EWSK exists, directional counterfactuals remain unbiased.
-
-### 2. Space-Track Multi-Day TLE Smearing & Verified Multi-Regime Benchmarks
-In GEO, Space-Track fits daily TLEs across multi-day optical arcs, smearing single burns across 2–3 consecutive TLE intervals. `cluster_maneuver_episodes.m` collapses raw triggers prior to clipping so counterfactuals run end-to-end across clean pre/post TLEs.
-* **GEO Stand-Off Benchmark (`athena_luch`, Oct 2017–Jan 2018, 82.4 confirmed days):** Low Space Safety Risk (`min_range = 135.57 km [128.22, 139.33]`, `min_d_mahal = 14.38σ`, `0 hr < 3σ` and `< R_safe`, `peak_leaky_exposure = 0.12 hr`, `peak_pc_upper_bound = 8.01e-9`) alongside **`T1_Prox_CoOrbital` Persistence** (`P_sym = 0.431 [0.430, 0.432]`, `94.8%` dwell `< 250 km`, `78.4` orbits, softened harmonic distance `205.87 km`) and diagnostic counterfactual activity (`9` hostile episodes, `3.28 / 30d` across sensitivity band `[3.28, 3.64]`, `52.9%` nearby share; coincidence baseline `p_coinc = 0.229`, `E[React] = 2.06` vs. `3` observed, `p = 0.341`).
-* **GEO Inner-Slot Benchmarks (`paksat_luch`, `intelsat36_luch`):** Moderate-to-High Space Safety Risk (`8.42 km / 7.76σ / 14.75 hr exposure` and `3.59 km / 2.36σ / 18.01 hr exposure`) paired with **`T2_Slot_CoOrbital` Persistence** (`P_sym = 0.833 [0.804, 0.851]` and `0.847 [0.843, 0.849]`).
-* **Inclined-GEO Co-Habitation Benchmarks (`intelsat7_luch`, `intelsat901_intelsat7`):** While 3D `P_sym` drops `intelsat7_luch` into `T0_Transient` due to Intelsat 7's daily North–South swing, the plane-gated GEO 2D companion channel (`out.geo_slot`) cleanly elevates `intelsat7_luch` to **`T2_Slot_CoOrbital`** and places benign inclined neighbor `intelsat901_intelsat7` in **`T1_Prox_CoOrbital`**, while rejecting all four `skynet5a_sj17_*` drift-past flybys in `T0_Transient`.
-* **LEO Stalking & Control Benchmarks (`iceyex36_cosmos2612`, `terrasarx_tandemx`, `landsat8_pleiades1b`):** On `iceyex36_cosmos2612` (1-min cadence, 46.8 confirmed days), the pipeline detects Extreme Space Safety Risk (`min_range = 45.7 m [25 m, 517 m]`, `min_d_mahal = 0.08σ`, `45.0 hr < 3σ`, `44.6 hr < R_safe`, `peak_leaky_exposure = 27.56 hr`), **`T2_Slot_CoOrbital` Persistence** (`P_sym = 0.974 [0.848, 0.980]`, `24.0 / 24 hr` peak rolling dwell, `34.9` orbits, softened harmonic distance `2.72 km`), and clean directional LEO counterfactual attribution (`66.7%` nearby hostile share, flags `1/1/0` forward vs. `0.0%`, `1/0/0` reversed—invariant across all 54 sensitivity configurations). Benign formation flying (`terrasarx_tandemx`) and negative controls (`astrosat_metopc`, `landsat8_pleiades1b`) trigger zero false attribution alarms in either orientation.
-
-### 3. Known Physical Scope Boundaries, Kinematic Limits & Cadence / Memory Discipline
-* **Kinematic Indistinguishability of Cooperative vs. Covert RPOs:** Authorized commercial servicing (`MEV-1`/`Intelsat-901`, `MEV-2`/`Intelsat 10-02`) and scientific formations (`TerraSAR-X`/`TanDEM-X`) rank alongside covert RPOs (`SJ-21`/`SJ-25`, `Cosmos 2612`/`ICEYE-X36`) in `T2_Slot_CoOrbital`, and benign adjacent GEO neighbors (`Athena-Fidus`/`PakSat-1R`) score alongside stand-off shadowing (`Athena-Fidus`/`Luch`) in `T1_Prox_CoOrbital`. Orbital kinematics alone cannot establish intent or consent—empirically validating the necessity of **Index 3 (Transparency)**.
-* **Brief drift-past flybys (`< 50%` of `W_roll`):** By design, `score_coorbital_persistence.m` and `flag_sustained_presence` target *sustained co-orbital shadowing* and classify brief passes (e.g., the four `skynet5a_sj17_*` approaches, `landsat8_pleiades1b`) as `T0_Transient`. Characterizing momentary flyby inspections requires a dedicated companion metric.
-* **Inclined GEO targets under 3D Euclidean range (resolved via `out.geo_slot`):** Because 3D `P_sym` includes cross-track separation $\Delta C$, an equatorial GEO inspector parked at the exact longitude of an inclined GEO target ($i > 0.48^\circ$ for `R_prox = 250 km`, $i > 0.14^\circ$ for `R_slot = 73.6 km`—such as `intelsat7_luch` at $i = 1.90^\circ$, $\pm 1{,}398\text{ km}$ daily North–South swing) cannot reach `50%` 3D dwell and scores `T0_Transient` in 3D despite recurring twice-daily nodal passes. In `score_coorbital_persistence.m`, this is resolved by the plane-gated GEO 2D radial-longitudinal companion channel (`out.geo_slot`, $\theta_{\text{plane}} \le 5.0^\circ$), which recovers sustained longitude co-habitation while rejecting steeper cross-plane encounters as `PLANE_MISMATCH`.
-* **Public-TLE LEO attribution recall floor:** While LEO counterfactual attribution achieves zero false positives on controls, low-thrust or co-planar proximity adjustments can fall below public-TLE sensitivity (e.g., `Cosmos 2519`/`2521` registers only one detected sustaining episode; co-launched `Cosmos 2581`/`2582` registers zero sustaining burns despite sustained `T2` proximity). Symmetric co-orbital persistence therefore remains the primary detector in both GEO and LEO, with LEO counterfactual attribution serving as a high-precision supplement.
-* **Continuous low-thrust electric propulsion:** Stage 1 orbit-intersection gating assumes impulsive burns. On continuous Hall-effect orbit raising (e.g., `MEV-1`/`Intelsat-901`), a larger fraction of transfer epochs is flagged as `unobserved_transfer` compared to impulsive chemical missions (`MEV-2`/`Intelsat 10-02`). While this lowers confirmed coverage, the masking guardrail works as intended by preventing interpolation artifacts from corrupting Stage 2 scores.
-* **Public-catalog asymmetry:** National space-object catalogs omit selected military assets (e.g., U.S. GSSAP TLEs are absent from Space-Track's public catalog). Equitable multilateral verification therefore requires combining public catalogs with federated or commercial SSA under the evidential transparency criteria below.
-* **Sub-$\sigma$ LEO Rician bias:** Softening `1/r` kernels with $\sqrt{r^2 + \sigma_{\text{soft}}^2}$ removes the $r \to 0$ singularity and substantially mitigates 3D non-central $\chi$ (Rician) inflation below the TLE noise floor (bringing all `iceyex36_cosmos2612` deterministic metrics cleanly inside their 95% MC CIs), though strict mathematical Rician upward bias remains whenever $\Delta r \ll \sigma$.
-* **LEO cadence & RAM scaling:** Always use **`dt_min = 1`** for LEO (15-minute cadence aliased `landsat8_pleiades1b`'s `11.13 km` 2-minute pass to `40.94 km`). Because a 58-day 1-minute grid holds `83,521` epochs (~3.7 GB RAM per pair for 6 `double` MC arrays) and unchunked 1,000-run MC arrays can exceed 16 GB consumer laptop memory above ~50 days, cap 1-minute LEO windows at $\le 50\text{ days}$ on 16 GB machines (or reduce `n_mc` for longer spans). Fixed 1-minute sampling is designed for co-orbital/slow-drift RPOs (`< 1 km/s`), not `10–14 km/s` cross-plane conjunction screening.
-
-### 4. Directional Minimum Detectable $\Delta V$ (MDV)
-* **In-track burns ($\Delta a \neq 0$):** Even a $0.02\text{–}0.05\text{ m/s}$ GEO burn produces $\sim 550\text{–}1370\text{ m}$ of $\Delta a$ and $\sim 5\text{–}13\text{ km/day}$ of secular along-track drift, making it reliably detectable.
-* **Radial / Cross-track burns ($\Delta a \approx 0$):** A $0.02\text{ m/s}$ non-tangential GEO burn produces only $\sim 270\text{ m}$ of displacement (below public TLE noise); reliable non-tangential GEO detection begins around $\sim 0.10\text{–}0.25\text{ m/s}$. Purely radial/cross-track burns on sub-orbit spans therefore appear `NEUTRAL`, which is physically unavoidable with public TLEs.
-
-### 5. Using `obs.confirmed_mask` vs. `post_maneuver_flag`
+#### 5. Using `obs.confirmed_mask` vs. `post_maneuver_flag`
 * **`obs.confirmed_mask` (`~rel.unobserved_transfer`):** Primary mask for confirmed closest-approach, dwell, persistence, and exposure metrics; excludes only non-intersecting transfer bridges.
 * **`post_maneuver_flag`:** Informational marker indicating that *either* Target or Chaser maneuvered within the preceding 1–2 intervals. Can cover $> 70\%$ of active GEO timelines—do **not** use it as a hard exclusion mask.
 
-### 6. Regime-Specific Notes
+#### 6. Regime-Specific Notes
 * **GEO:** Never plot or assert on raw `RAAN`, `omega`, or `true_anomaly` for near-circular equatorial payloads ($e \approx 0, i \approx 0$); use `r_icrf`, `v_icrf`, `mee`, or `truelon`.
-* **LEO:** Below $\sim 500\text{ km}$, geomagnetic storms can induce $10\text{–}50\text{ km/day}$ of unmodeled drag (making linear CW $\sigma_a\Delta t$ noise floors a conservative lower bound during high solar activity). Raise `da_maneuver_thresh` or tighten `cdm_false_alarm_rate` as needed. On pure cross-track LEO burns, orbits cross $\sim 30$ times/day (`burn_time_ambiguous == true`).
+* **LEO:** Below $\sim 500\text{ km}$, geomagnetic storms can induce $10\text{--}50\text{ km/day}$ of unmodeled drag (making linear CW $\sigma_a\Delta t$ noise floors a conservative lower bound during high solar activity). Raise `da_maneuver_thresh` or tighten `cdm_false_alarm_rate` as needed. On pure cross-track LEO burns, orbits cross $\sim 30$ times/day (`burn_time_ambiguous == true`).
 * **Retrograde Equatorial Singularity ($i = 180^\circ$):** `cart2mee_vec` uses posigrade MEE (singular only at $i = 180^\circ$; polar and sun-synchronous orbits are completely well-conditioned).
-
----
-
-## Conceptual Transparency Framework (Index 3) & Future Roadmap
-
-To complete the three-index RPO characterization system and resolve the kinematic indistinguishability of legitimate servicing/adjacent-slot operations versus covert RPOs, the accompanying paper outlines a six-criterion **Transparency Indicator** intended for future implementation as a standalone Stage 2 module (following Section 12's `score_my_index.m` template):
-
-| Category | Measurable Criterion | Auditable Check | High Transparency | Low Transparency |
-| :--- | :--- | :--- | :--- | :--- |
-| **A. Operational Transparency** *(Conduct & Coordination)* | **1. Registry & Slot Alignment** | 1975 Registration Convention filing & ITU GEO slot match (e.g., ITU-CAM) | Timely registration with accurate parameters & authorized GEO slot | Unregistered, severely delayed, or unfiled loitering inside another state's $\pm 0.1^\circ$ slot |
-| | **2. Pre-Operation Notification** | Advance public or bilateral notice of RPO window, trajectory, & purpose | Clear advance notice prior to proximity maneuvers | Zero pre- or post-operation notice or mission explanation |
-| | **3. Documented Operator Consent** | Bilateral coordination, commercial OOS contract, or CONFERS alignment | Explicit consent from the approached operator (especially for docking) | Unsolicited approach or physical contact without consent |
-| **B. Evidential Transparency** *(Verification & Reproducibility)* | **4. SSA Source Identification** | Whether states making or refuting claims name their SSA source/sensor | Explicit identification of public, commercial, or national SSA provider | Unsourced diplomatic claims or flat denials without technical basis |
-| | **5. Epoch-Level Data Provision** | Provision of epoch-matched ephemerides, TLEs, or CDMs for the encounter | Shared orbital data/CDMs covering the exact maneuver and dwell window | No supporting orbital parameters released |
-| | **6. Independent Reproducibility** | Whether third-party analysts can corroborate distance, dwell, & maneuvers | Independently reproducible via public or shared SSA catalogs | Unreproducible (e.g., catalog-excluded objects or shadow-phase maneuvers) |
-
-*(Includes structured legal/operational bypass provisions—such as exempting authorized adjacent-slot GEO neighbors from advance bilateral notice and permitting bilateral a posteriori certification for non-public coordination.)*
-
-### Planned Extensions
-1. **Prototype Index 3 (`score_transparency_prototype.m`):** Score the six transparency criteria against UN Registry records, ITU GEO filings, CONFERS disclosures, and state SSA releases across the 20-pair benchmark.
-2. **Commercial & Federated SSA Integration:** Ingest commercial SSA tracks and owner-operator ephemerides/CDMs to populate operational `peak_pc`, close public-catalog asymmetries, and lower LEO maneuver-detection floors.
-3. **Continuous Low-Thrust & Brief-Flyby Extensions:** Extend Stage 1 orbital reconstruction beyond impulsive orbit-intersection gating to handle continuous electric propulsion (e.g., MEV-1) and add a dedicated companion metric for rapid drift-past flyby inspections.
